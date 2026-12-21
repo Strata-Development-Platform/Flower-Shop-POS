@@ -98,7 +98,9 @@ Open a proposal and choose **Email proposal** to review the customer's address, 
 
 ## Payments and closeout
 
-**Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. Credit is offline recording, and House Account creates a receivable rather than a cash or card collection. Hardware or payment-provider transactions happen separately.
+**Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. House Account creates a receivable.
+
+In **Take Order**, choose a custom payment type or **Credit (Offline / Terminal)** and leave the amount blank to pay the full balance on completion. Enter a smaller amount for a partial payment. Check **Due after payment** for the amount that will remain on the ticket. For offline credit, enter the amount before any card fee, run the displayed terminal total on your terminal, and confirm the approved amount including any fee and tax. The POS records the payment without charging the card. Collecting the remaining balance with another payment type keeps both payments separate in reports.
 
 Administrators can open **Settings → Payment repairs** to preview and apply a reviewed file that restores missing historical payment details. The screen shows the exact date, method and check reference before any change, creates a validated safety backup automatically, and records an audit trail. **Review reversal** removes only the added details and preserves newer orders and payments. Original payment amounts and account balances remain unchanged. Repair files are separate from full POS backup/restore.
 

@@ -582,6 +582,67 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.match(source, /id="p-method"[^>]* required><option value="" selected disabled>Select payment type/);
 });
 
+test("Take Order previews and saves the same payment for custom and offline terminal sales", async () => {
+  for (const [choice, cardMode, amount, paid, due] of [
+    ["custom-voucher", "", "", 32.10, "$0.00"],
+    ["custom-voucher", "", "15.00", 15, "$17.10"],
+    ["credit_card", "", "", 33.13, "$0.00"],
+    ["credit_card_offline", "production", "15.00", 15.48, "$17.10"],
+  ]) {
+    const {context} = loadApp(), nodes = new Map(), saves = [], prompts = [];
+    const field = context.document.querySelector = selector => {
+      if (!nodes.has(selector)) nodes.set(selector, {value:"", dataset:{}, validity:{valid:true},
+        isConnected:selector === "#tax-preview", replaceChildren(){}, querySelectorAll:()=>[],
+        classList:{add(){},remove(){}}});
+      return nodes.get(selector);
+    };
+    let preview, approved = false;
+    context.setTimeout = fn => { preview = fn; };
+    context.clearTimeout = () => {};
+    context.reviewCustomerUpdate = async () => ({});
+    context.senderCustomerProfile = context.senderAddressValues = context.intakeSenderContact = () => ({});
+    context.senderMatchController = () => null;
+    context.setOrderSaveDisabled = context.toast = () => {};
+    context.uniquePaymentKey = () => "terminal-test";
+    context.confirm = message => { prompts.push(message); return approved; };
+    context.window = {POSCardPointeProduction: {}};
+    field("#f-fulfillment").value = "Taken";
+    field("#p-method").value = choice;
+    field("#p-method").dataset.cardMode = cardMode;
+    field("#p-amount").value = amount;
+    vm.runInContext('formItems.push({name:"Flowers",price:"30"});', context);
+    const card = choice.startsWith("credit_card");
+    const method = card ? "credit_card" : choice;
+    const total = card ? (amount ? 32.58 : 33.13) : 32.10;
+    context.jpost = async (url, body) => {
+      if (url === "/api/orders/quote") return {subtotal:30, before_credit_fee:32.10,
+        grand_total:body.payment ? total : 32.10, payment_total:body.payment ? paid : null};
+      saves.push({url, body});
+      return {ok:true, entity_id:1, increment_id:"1001"};
+    };
+    context.taxPreview();
+    await preview();
+    assert.equal(field("#counter-total").textContent, due, field("#tax-preview").textContent);
+    assert.equal(field("#counter-mobile-total").textContent, due);
+    assert.match(field("#counter-amounts").innerHTML, /Order total.*Payment applied/);
+    if (card) {
+      await context.saveOrder(false);
+      assert.ok(prompts[0].includes("$" + paid.toFixed(2)));
+      assert.equal(saves.length, 0);
+      approved = true;
+    }
+    await context.saveOrder(false);
+    assert.equal(saves.length, 1);
+    const [{url, body}] = saves;
+    assert.equal(url, "/api/orders");
+    assert.equal(body.payment.method, method);
+    assert.equal(body.payment.amount, amount || "32.10");
+    assert.equal(body.expected_total, total);
+    assert.equal(body.expected_payment_total, paid);
+    assert.equal(Boolean(body.external_card_confirmed), card);
+  }
+});
+
 test("Wire-Out delivery and service fees are editable and FSN total includes product delivery and tax", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({

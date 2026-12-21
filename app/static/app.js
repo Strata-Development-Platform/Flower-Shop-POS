@@ -2748,7 +2748,7 @@ async function renderNewOrder() {
       <p id="wire-charge-help" class="sub" hidden>FSN receives Product total + Delivery + Tax. The wire service fee is a separate customer charge.</p>
       <div class="intake-fields"><label>Tip <input id="f-tip" type="number" step="0.01"></label></div>
       <dl class="counter-amounts" id="counter-amounts"></dl>
-      <div class="counter-total" aria-live="polite"><span>Total</span><strong id="counter-total">—</strong></div>
+      <div class="counter-total" aria-live="polite"><span id="counter-total-label">Total</span><strong id="counter-total">—</strong></div>
       <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
       <div class="counter-payment">
         <h3>Payment</h3>
@@ -2761,7 +2761,7 @@ async function renderNewOrder() {
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
-        <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
+        <p id="credit-offline-help" class="sub" hidden></p>
         <p id="cod-payment-help" class="notice" hidden>Save this order unpaid. Collect payment directly from its ticket or Outstanding COD Orders.</p>
         <div id="write-off-fields" hidden>
           <p class="notice">Record a shop-funded arrangement without collecting money or charging a customer account.</p>
@@ -2782,7 +2782,7 @@ async function renderNewOrder() {
         <div id="save-msg" class="sub" role="status"></div>
       </div>
     </section>
-    <div class="counter-mobile-bar"><span>Total <strong id="counter-mobile-total">—</strong></span>
+    <div class="counter-mobile-bar"><span><span id="counter-mobile-label">Total</span> <strong id="counter-mobile-total">—</strong></span>
       <button id="jump-to-payment" class="primary" type="button">Checkout</button></div>
     </div>`;
   $("#f-delivery").value = shopSettings.delivery_default || "";
@@ -2973,28 +2973,30 @@ async function renderNewOrder() {
     $("#cod-payment-help").hidden=!cod;
     if(cod||writeOff)$("#p-amount").value="";
     $("#house-charge-help").hidden = !charge;
-    const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
-    const offline = $("#p-method").value === "credit_card_offline";
+    const method = $("#p-method").value;
+    const integrated = method === "credit_card" && types.order_card_mode;
+    const card = method === "credit_card" || method === "credit_card_offline";
+    const full = fullBalanceMethod(method);
     $("#credit-offline-help").textContent = integrated
       ? "Enter the card securely through CardPointe at checkout."
-      : "Run the card on your terminal, then record the approved amount here.";
-    $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
-    $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
+      : "Run the card on your terminal first. Confirm the approved total, including any fees, when you complete the order.";
+    $("#credit-offline-help").hidden = !card;
+    $("#p-amount").placeholder = full ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
     $("#save-email-receipt").hidden=cod||writeOff;
     if(printReceipt)printReceipt.hidden=cod||writeOff;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
-    $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
-      ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
+    $("#p-amount-label").textContent = (card ? "Credit payment before fee" : "Payment amount")
+      + (full ? " (blank pays full balance)" : " (optional)");
     taxPreview();
   });
   $("#write-off-category").addEventListener("change", taxPreview);
   $("#write-off-reason").addEventListener("input", taxPreview);
   $("#use-full-balance").onclick = () => {
     if (!orderQuote) return;
-    $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
+    $("#p-amount").value = fullBalanceMethod($("#p-method").value) ? "" : orderQuote.before_credit_fee.toFixed(2);
     taxPreview();
   };
   let wireFeeInitialized = false;
@@ -3900,22 +3902,28 @@ function setOrderSaveDisabled(disabled) {
   if (printReceipt) printReceipt.disabled = blocked;
 }
 
-function showCounterTotal(total) {
+function showCounterTotal(total, label = "Total") {
+  $("#counter-total-label").textContent = label;
+  $("#counter-mobile-label").textContent = label;
   $("#counter-total").textContent = total;
   $("#counter-mobile-total").textContent = total;
 }
 
-async function quoteOrderPayment(inputs, cardMode, post) {
+function fullBalanceMethod(method) {
+  return method === "credit_card" || method === "credit_card_offline" || method?.startsWith("custom-");
+}
+
+async function quoteOrderPayment(inputs, post) {
   const quote = await post("/api/orders/quote", inputs);
-  if (!cardMode || inputs.payment_method !== "credit_card" || inputs.payment ||
+  if (!fullBalanceMethod(inputs.payment_method) || inputs.payment ||
       inputs.charge_to_house_account || !(quote.before_credit_fee > 0)) return quote;
   // Resolve the same pre-fee amount as Use full balance on every edit.
   // Keep the input empty so changes to items, tax or delivery follow the total.
-  const payment = {method: "credit_card", amount: quote.before_credit_fee.toFixed(2)};
+  const payment = {method: inputs.payment_method, amount: quote.before_credit_fee.toFixed(2)};
   const full = await post("/api/orders/quote", {...inputs, payment});
   if (full.before_credit_fee !== quote.before_credit_fee || full.payment_total !== full.grand_total)
     throw new Error("The order total changed. Review the amount before paying.");
-  return {...full, defaultCardPayment: payment};
+  return {...full, defaultPayment: payment};
 }
 
 function taxPreview() {
@@ -3937,13 +3945,17 @@ function taxPreview() {
     el.textContent = "Enter a price for each item before checkout.";
     return;
   }
+  if (!$("#p-amount-field").hidden && !$("#p-amount").validity.valid) {
+    el.textContent = "Enter a valid payment amount with up to two decimal places.";
+    return;
+  }
   el.textContent = "Updating totals…";
   quoteTimer = setTimeout(async () => {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
       const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
-      const q = await quoteOrderPayment(inputs, cardMode, jpost);
+      const q = await quoteOrderPayment(inputs, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
       if (!$("#f-tax-exempt").dataset.edited) {
@@ -3957,10 +3969,18 @@ function taxPreview() {
       if (!q.can_waive_card_fee) $("#p-waive-fee").checked = false;
       orderQuote = q;
       $("#p-cash")?.refreshCash?.();
-      showCounterTotal(money(q.grand_total));
       const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
+      if (q.payment_total > 0) {
+        // The fee and its tax are already included in both quoted amounts.
+        const total = Math.round(q.grand_total * 100);
+        const applied = Math.min(total, Math.round(q.payment_total * 100));
+        breakdown.push(["Order total", q.grand_total], ["Payment applied", -applied / 100]);
+        showCounterTotal(money((total - applied) / 100), "Due after payment");
+      } else {
+        showCounterTotal(money(q.grand_total));
+      }
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
         .map(([label, amount]) => `<div><dt>${label === "Tax" ? (inputs.payment_method === "write_off" ? "Estimated tax (reference only)" : q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
@@ -3973,7 +3993,7 @@ function taxPreview() {
       if (inputs.charge_to_house_account) {
         if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);
       }
-      if (inputs.payment?.method === "credit_card" || q.defaultCardPayment) {
+      if (inputs.payment_method === "credit_card" && q.payment_total > 0) {
         const action = cardMode === "sandbox" ? "Test card only" : cardMode ? "Pay by card" : "Collect on terminal";
         parts.push(`${action} ${money(q.payment_total)}`);
       }
@@ -4040,7 +4060,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     ...cashData,
     ...customerUpdate,
     ...orderPriceInputs(),
-    ...(orderQuote.defaultCardPayment ? {payment: orderQuote.defaultCardPayment} : {}),
+    ...(orderQuote.defaultPayment ? {payment: orderQuote.defaultPayment} : {}),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
@@ -4086,7 +4106,8 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     if(!confirmation)return;
     body.wire_house_confirmation=confirmation;
   }
-  const offlineCard = $("#p-method").value === "credit_card_offline";
+  const offlineCard = $("#p-method").value === "credit_card_offline" ||
+    ($("#p-method").value === "credit_card" && !$("#p-method").dataset.cardMode);
   const draft=activeIntakeDraft;
   if(draft) {
     savingOrder=true;setOrderSaveDisabled(true);
@@ -4110,8 +4131,8 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
     if (offlineCard && !sandbox) {
-      if (!pendingCheckout.externalConfirmed && !confirm(body.payment
-          ? "Confirm that the reviewed credit payment was already completed on your external terminal. This does not charge the card."
+      if (!pendingCheckout.externalConfirmed && !confirm(body.expected_payment_total > 0
+          ? `Confirm that ${money(body.expected_payment_total)} was approved on your external terminal. This records the payment without charging the card.`
           : "Save this ticket as offline credit without recording a payment?")) {
         status.textContent = "Offline credit recording cancelled.";
         return;

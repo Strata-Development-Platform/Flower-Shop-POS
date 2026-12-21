@@ -120,6 +120,42 @@ class OrderPaymentTypeTest(unittest.TestCase):
             self.assertEqual((detail["financial"]["paid"], detail["financial"]["due"]), (0, 10.7))
             self.assertIn(detail["payment_method_print"], self.owner.get(f"/print/{eid}/ticket?format=current").text)
 
+    def test_custom_and_offline_receipts_reduce_only_the_remaining_balance(self):
+        types = self.pos.post(self.owner, "/api/settings/payment-types", {"name": "Gift voucher"})
+        voucher = next(row["code"] for row in types["rows"] if row["custom"])
+        self.pos.post(self.owner, "/api/location/settings", {
+            "credit_card_fee_enabled": "1", "credit_card_fee_rate": "3", "tax_credit_card_fee": "1"})
+        for index, (method, amount, paid, due) in enumerate([
+            (voucher, "10.70", 10.70, 0), ("credit_card", "10.70", 11.04, 0),
+            (voucher, "4.00", 4, 6.70), ("credit_card", "4.00", 4.13, 6.70),
+        ]):
+            with self.subTest(method=method, amount=amount):
+                body = {"payment_method": method, "payment": {"method": method, "amount": amount},
+                        "items": [{"name": "Flowers", "price": "10"}], "delivery_charge": "0"}
+                if method == "credit_card":
+                    body["external_card_confirmed"] = True
+                quote = self.pos.post(self.owner, "/api/orders/quote", body)
+                self.assertEqual(quote["payment_total"], paid)
+                body.update(request_key=f"applied-tender-order-{index}", expected_total=quote["grand_total"],
+                            expected_payment_total=paid, amount_paid=paid)
+                eid = self.create(**body)
+                self.assertEqual(self.create(**body), eid)
+                detail = self.detail(eid)
+                self.assertEqual((detail["financial"]["paid"], detail["financial"]["due"]), (paid, due))
+                self.assertEqual([(p["method"], p["amount"]) for p in detail["payments"]], [(method, paid)])
+                if due:
+                    other = "credit_card" if method == voucher else voucher
+                    self.correct(eid, other, mark_paid=True, external_card_confirmed=other == "credit_card")
+                    detail = self.detail(eid)
+                    self.assertEqual(detail["financial"]["due"], 0)
+                    self.assertEqual([(p["method"], p["amount"]) for p in detail["payments"]],
+                                     [(method, paid), (other, due)])
+        day = detail["financial"]["business_date"]
+        report = self.pos.get(self.owner, f"/api/reports/payment-types?period=custom&from={day}&to={day}")
+        received = {row["code"]: row["received"] for row in report["summary"]}
+        self.assertEqual(received[voucher], 21.40)
+        self.assertEqual(received["credit_card"], 21.87)
+
     def test_correcting_existing_payment_preserves_money_and_updates_reports(self):
         cashier, _, _ = self.pos.add_staff("payment-cashier", [(1, "sales")])
         eid = self.create(payment={"method": "cash", "amount": "10.70"})
