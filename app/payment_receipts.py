@@ -4,6 +4,7 @@ from datetime import datetime
 from hashlib import sha256
 from html import escape
 import logging
+import re
 from zoneinfo import ZoneInfo
 
 if __package__:
@@ -29,7 +30,7 @@ def previous(db, eid):
     return dict(row) if row else None
 
 
-def document(settings, reference, timestamp, method, cents, allocations, credit, fee, fee_tax):
+def document(settings, reference, timestamp, method, cents, allocations, credit, fee, fee_tax, tenders=()):
     def money(value):
         return f"${value // 100:,}.{value % 100:02d}"
 
@@ -37,6 +38,7 @@ def document(settings, reference, timestamp, method, cents, allocations, credit,
         return f'<tr><td>{escape(label)}</td><td class="amount">{money(value)}</td></tr>'
 
     rows = [line(f"Invoice #{item['increment_id']}", item["cents"]) for item in allocations]
+    rows.extend(line(item['label'], item['cents']) for item in tenders)
     if credit:
         if not allocations:
             rows.append(line("Applied to balance", cents - credit))
@@ -49,7 +51,7 @@ def document(settings, reference, timestamp, method, cents, allocations, credit,
 <style>body{{font:15px/1.5 Arial,sans-serif;color:#21392e}}main{{max-width:560px;margin:auto;padding:20px}}
 .shop-logo{{max-width:160px;max-height:90px}}.shop-name{{font-size:20px;font-weight:bold}}
 header{{border-bottom:1px solid #c4d2ca;padding-bottom:16px}}h1{{font-size:24px}}
-table{{width:100%;border-collapse:collapse}}td{{padding:6px 0}}.amount{{text-align:right}}
+@media print{{button{{display:none}}}}table{{width:100%;border-collapse:collapse}}td{{padding:6px 0}}.amount{{text-align:right}}
 tr:last-child{{font-weight:bold;font-size:18px;border-top:1px solid #c4d2ca}}</style></head>
 <body><main><header>{shop_branding.imprint(settings)}</header>
 <h1>Payment receipt</h1><p><strong>{escape(reference)}</strong><br>{escape(timestamp)}<br>{escape(method)}</p>
@@ -57,8 +59,38 @@ tr:last-child{{font-weight:bold;font-size:18px;border-top:1px solid #c4d2ca}}</s
 <p>Thank you for your payment.</p></main></body></html>"""
 
 
+def individual(settings, order, payment_id):
+    """Render only the selected receipt, without the buyer or other contributors."""
+    if order.get('payment_method') != 'split' or type(payment_id) is not int:
+        raise ValueError("Choose a split payment.")
+    payment = next((p for p in order["payments"] if p["id"] == payment_id), None)
+    if not payment or not payment.get("amount") or payment["amount"] <= 0:
+        raise ValueError("Payment unavailable.")
+    label = payment["method_label"]
+    if payment.get("check_number"):
+        label += " #" + payment["check_number"]
+    return document(settings, f"Order #{order['increment_id']} · Payment #{payment_id}",
+                    payment.get("paid_at") or order.get("created_at") or "", label,
+                    round(payment["amount"] * 100), (), 0, 0, 0)
+
+
+def grouped_tenders(db, prefix, proposal, customer_id, location, actor):
+    """Resolve amounts from posted records, never from the browser's running total."""
+    if proposal is not None:
+        rows = db.execute("""SELECT method,check_number,round(amount*100) cents
+            FROM proposal_payments WHERE proposal_id=? AND request_id GLOB ? AND source='clone'
+            ORDER BY id""",(proposal['entity_id'],prefix))
+    else:
+        rows = db.execute("""SELECT method,json_extract(response,'$.check_number') check_number,
+            json_extract(response,'$.total_cents') cents FROM account_collection_requests
+            WHERE request_key GLOB ? AND customer_id=? AND location_id=? AND staff_id=? ORDER BY rowid""",
+            (prefix,customer_id,location,actor))
+    return [dict(label=payment_types.label(db,r['method']) + (" #"+r['check_number'] if r['check_number'] else ""),
+                 cents=int(r['cents'])) for r in rows]
+
+
 def queue(pos, db, *, event, location, method, cents, reference, customer_id=None, email=None,
-          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0):
+          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0, tenders=(), group_key=None):
     """Skip ineligible payments. A receipt error must never interrupt a sale."""
     if pos.DEMO_MODE or cents <= 0 or method == payment_types.HOUSE:
         return
@@ -66,6 +98,17 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         return
     db.execute("SAVEPOINT payment_receipt")
     try:
+        group = re.fullmatch(r"(sg_[a-f0-9]{32}_)(add|end)_[a-f0-9]{32}",group_key or "")
+        if group and not credit:
+            if group[2] == "add":
+                return
+            tenders = grouped_tenders(db, group[1]+"*", proposal, customer_id, location, pos.staff.CURRENT.get().id)
+            if not tenders:
+                return
+            cents = sum(row['cents'] for row in tenders)
+            method,fee,fee_tax = "split",0,0
+            if accounts is not None:
+                reference = "Account payment"
         key = "payment-receipt:" + event
         if db.execute("SELECT 1 FROM statement_email_requests WHERE request_key=?", (key,)).fetchone():
             return
@@ -90,12 +133,14 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         relay, _ = statement_email.configuration(pos, settings)
         contact = {"account_key": key, "email": email}
         message, _ = statement_email.customer_message(settings, relay, contact, "payment receipt")
+        if group and tenders:
+            allocations = ()
         method_label = payment_types.label(db, method)
         card = card_display.event_label(db, event)
-        if card:
+        if card and not tenders:
             method_label += " · " + card
         source = document(settings, reference, local_time.timestamp_label(now, settings["time_zone"]),
-                          method_label, cents, allocations, credit, fee, fee_tax)
+                          method_label, cents, allocations, credit, fee, fee_tax, tenders)
         print_documents.set_email_document(message, print_documents.printable_html(db, source),
                                            f"payment-receipt-{event.replace(':', '-')}.pdf")
         statement_email.enqueue_request(pos, db, key, pos.staff.CURRENT.get().id, sha256(key.encode()).hexdigest(),

@@ -177,8 +177,14 @@ def outcome(data, sale):
 def transact(get_rw, user, config, quote, raw, device_hash=None):
     with closing(get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if "split_order_id" in raw:
+            if __package__:
+                from . import split_payments
+            else:
+                import split_payments
+            split_payments.check_reservation(db, raw)
         sale, new = reserve(db, user, config, quote, raw)
-        if new:
+        if new and "split_order_id" not in raw:
             try:
                 inventory_reservations.reserve_pos_checkout(db, sale["checkout_key"], raw["items"])
             except ValueError as exc:
@@ -216,11 +222,11 @@ def validate(db, quote, user):
     return row and tuple(row) == ("approved",quote["context_hash"],quote["amount_cents"],user.id,user.location,user.register)
 
 
-def link(db, key, entity):
+def link(db, key, entity, *, payment_id=None):
     row = db.execute("""SELECT p.id,c.external_id FROM payments p JOIN clover_sales c
         ON c.checkout_key=? AND c.location=p.collection_location_id AND c.register=p.register_id
         WHERE p.entity_id=? AND p.method='credit_card' AND round(p.amount*100)=c.cents
-        AND c.state='approved'""",(key,entity)).fetchall()
+        AND c.state='approved' AND (? IS NULL OR p.id=?)""",(key,entity,payment_id,payment_id)).fetchall()
     if len(row) != 1:
         raise ValueError("Clover approval does not match the recorded payment.")
     db.execute("UPDATE clover_card_display SET payment_id=? WHERE external_id=? AND payment_id IS NULL",

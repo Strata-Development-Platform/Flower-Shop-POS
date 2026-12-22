@@ -249,3 +249,14 @@ test('Clover decline releases the screen for a new tender and never shows a paid
   assert.equal(el('sale-result').hidden,true);
   assert.match(el('register-status').textContent,/declined/);
 });
+
+test('split payments distribute remainder pennies and respect the selected invoices',()=>{
+  const env=vm.createContext({});
+  vm.runInContext(readFileSync('app/static/split-payments.js','utf8'),env);
+  const {share,allocate}=env.SplitPayments;
+  let remaining=25000;
+  assert.deepEqual([3,2,1].map(n=>{const value=share(remaining,n);remaining-=value;return value;}),[8334,8333,8333]);
+  const rows=[{entity_id:9,cents:300},{entity_id:2,cents:900}];
+  assert.deepEqual(JSON.parse(JSON.stringify(allocate(rows,450))),[rows[0],{entity_id:2,cents:150}]);
+  assert.throws(()=>allocate(rows,1201),/balances/);
+});

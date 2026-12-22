@@ -752,6 +752,7 @@ async function renderCollection() {
             </div>
             ${cashTenderFields("account-cash")}
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
+            <button type="button" class="secondary" data-account-split>Split Payment</button>
           </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
           <div id="account-payment-review" aria-live="polite"></div></div>` : ""}
         <h3>Open invoices</h3>
@@ -774,6 +775,17 @@ async function renderCollection() {
       if (form) {
         bindCheckNumber(form.elements.method, form.elements.check_number);
         bindCashTender(form.elements.method, form.elements.cash_received, () => form.elements.amount.value, form.elements.amount);
+        form.querySelector("[data-account-split]").onclick=async()=>{
+          if(paymentInProgress)return;
+          const selected=collectionAllocationPayload(form) || rows.map(row=>({
+            entity_id:row.entity_id,cents:Math.round(row.open_balance*100)}));
+          if(!selected.length || selected.some(row=>!(row.cents>0)))return toast("Choose invoices to pay.",false);
+          paymentInProgress=true;
+          try{
+            await SplitPayments.account({get:jget,post:jpost},customerId,selected,name);
+          }catch(error){toast(error.message,false);}
+          finally{paymentInProgress=false;await loadAccount(customerId);}
+        };
         bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
         bindCollectionCardTotal(form, account.querySelector("#account-card-total"),
           `/api/collections/accounts/${encodeURIComponent(customerId)}`, payable_balance, open_balance > payable_balance);

@@ -42,7 +42,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import clover_cloud, order_notifications
+    from . import clover_cloud, order_notifications, split_payments
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
@@ -52,7 +52,7 @@ if __package__:
     from . import timeclock_location
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
-    import order_drafts
+    import order_drafts, split_payments
     import customer_duplicates
     import cash_tender
     import customer_updates
@@ -361,6 +361,9 @@ def authorize_request(request, user):
             if action == "confirm_ticket_printed" or action == "print_view" and values.get("view") in {"workorder", "ticket"}:
                 field = "fulfillment_location_id"
             if request.method not in {"GET", "HEAD", "OPTIONS"} and order_removal.pending(con,eid) and action not in {"manage_order_removal", "preview_order_removal"}:
+                return False
+            if action in {"delete_order","manage_order_removal","correct_order","void_item","order_edit_save",
+                          "order_payment_type_correct","order_payment_type_card","record_checkout_refund"} and split_payments.pending(con,eid):
                 return False
             if action == "driver_outcome":
                 return staff.authorized(user, permission)
@@ -1227,9 +1230,13 @@ def order_detail(eid):
         out["refund_collections"] = []
         if (user and user.location and user.register and not removed and not o["is_draft"]
                 and not financials.is_cancelled(o["status"], o["detail_status"])):
+            split_labels = {p['id']:p['label'] for p in split_payments.history(con,eid)} if o['payment_method']=='split' else {}
             out["checkout_refundable"] = [
-                {**row, "label": payment_types.label(con, row["method"]),
-                 "gateway_linked":gateway_checkout.linked_payment(con,row["id"])}
+                {**row, "label": (f"{split_labels[row['id']]} · Payment #{row['id']}" if row['id'] in split_labels
+                                  else payment_types.label(con, row["method"])),
+                 "gateway_linked":gateway_checkout.linked_payment(con,row["id"]),
+                 "clover":bool(clover_cloud.installed(con) and con.execute(
+                    "SELECT 1 FROM clover_sales WHERE payment_id=?",(row["id"],)).fetchone())}
                 for row in order_refunds.refundable(con, eid, user.location)
             ]
             out["refund_collections"] = [
@@ -1878,6 +1885,13 @@ async def print_view(eid: int, view: str, request: Request):
         with closing(get_db()) as con:
             settings = read_settings(con, branding=True, location=order["selling_location_id"] or 1)
             settings["review_qr_url"] = storefront.storefront_marketing.receipt_url(con, order)
+        if "payment" in request.query_params:
+            try:
+                receipt = payment_receipts.individual(settings,order,int(request.query_params["payment"]))
+            except ValueError:
+                return JSONResponse({"error":"Choose a payment on this order."},404)
+            return HTMLResponse(receipt.replace("<body>",'<body><button class="print-toolbar" onclick="window.print()">Print / Save as PDF</button>'),
+                                headers={"Cache-Control":"private, no-store"})
         return HTMLResponse(receipt_printing.browser_receipt(settings, order=order),
                             headers={"Cache-Control": "private, no-store"})
     if view not in _PRINT_VIEWS:
@@ -2205,6 +2219,18 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
         return priced
     except DecimalException:
         raise ValueError("Order amounts exceed the supported precision.") from None
+
+
+@app.post("/api/orders/{eid}/split-quote")
+async def split_quote(eid: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    with closing(get_db()) as db:
+        try:
+            return split_payments.quote(sys.modules[__name__],db,eid,body)
+        except (ValueError, ArithmeticError) as exc:
+            return JSONResponse({"error":str(exc)},409)
 
 
 @app.post("/api/orders/quote")
@@ -2712,6 +2738,8 @@ async def sandbox_order_submit(request,body,token,expiry,*,recovery_body=None,**
             body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,user)
             def save_draft(db,stamp):
                 order_drafts.checkout(db,body['request_key'],body.get("order_draft_revision"),user)
+                if 'split_order_id' in body:
+                    split_payments.check_reservation(db,body)
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(user.id),
                     location=user.location,register=user.register,kind=kind,
                     body=recovery_body if kind=='register' else body,created_at=stamp)
@@ -2822,7 +2850,10 @@ async def production_order_submit(request,body,token,expiry,*,recovery_body=None
                 saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
                     location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
-                inventory_reservations.reserve_pos_checkout(db, body['request_key'], body.get('items', []))
+                if 'split_order_id' in body:
+                    split_payments.check_reservation(db,body)
+                else:
+                    inventory_reservations.reserve_pos_checkout(db, body['request_key'], body.get('items', []))
             recovery=save_draft
             if use_terminal:
                 if token is not None or expiry is not None:
@@ -3354,6 +3385,20 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             active = con.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND status <> 'declined'", (request_key,)).fetchone()
             if active and not gateway_preflight and approved_gateway_attempt != active[0]:
                 return JSONResponse({'error': 'Resolve the existing electronic payment before completing checkout.'}, 409)
+        if 'split_order_id' in body:
+            if web_reviewer or paper_entry or not request_key or not isinstance(body.get('payment'),dict):
+                return JSONResponse({'error':'Use a reviewed split payment.'},400)
+            try:
+                order_drafts.checkout(con,request_key,None,user)
+                result = split_payments.post(sys.modules[__name__],con,body,preflight=gateway_preflight,
+                    gateway_id=approved_gateway_attempt,environment=gateway_environment,clover=clover_sale or clover_preview)
+                if not gateway_preflight:
+                    con.execute("INSERT INTO checkout_requests VALUES(?,?,?,?,?,?)",
+                        (request_key,user.id,user.location,user.register,payload_hash,json.dumps(result)))
+                    con.commit()
+                return result
+            except (ValueError, ArithmeticError, LookupError) as exc:
+                return JSONResponse({'error':str(exc)},409)
         try:
             order_drafts.checkout(con, request_key, body.get("order_draft_revision"), user)
             settings = read_settings(con, location=branch_id())
@@ -3518,7 +3563,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
                 except ValueError as exc:
                     return JSONResponse({'error': str(exc)}, 409)
-            if retail_taken:
+            if retail_taken and body.get("payment_method") == payment_types.SPLIT:
+                audit(con, 'orders', result['entity_id'], 'split_pickup', None, 'immediate')
+            elif retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
                 audit(con, 'orders', result['entity_id'], 'detail_status', previous, 'Taken/Delivered')
@@ -3584,7 +3631,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         for key, value in expected.items():
             if key in body and order_pricing.amount(body[key], "Quoted total") != value:
                 return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
-        if (require_full_payment or paper_entry is not None and paper_entry['paid']) and not body.get('charge_to_house_account'):
+        if body.get("payment_method") == payment_types.SPLIT:
+            if (not user or not user.register or not body.get("request_key") or not allow_order_exemption
+                    or priced.total <= 0 or body.get("wire_out") or financials.is_wire_out(body)
+                    or body.get("fsn_number") or financials.is_house(body)):
+                raise ValueError("Start split payments on a positive local ticket with an active register.")
+        elif (require_full_payment or paper_entry is not None and paper_entry['paid']) and not body.get('charge_to_house_account'):
             if priced.payment_total != priced.total:
                 return JSONResponse({'error':'Record the full payment before completing this retail sale.'},400)
             if require_full_payment and body.get('payment',{}).get('method') == 'cash' and order_pricing.amount(body.get('retail_cash_given'),'Cash received') < priced.total:
@@ -3599,7 +3651,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     label_only = (payment_method in ("cash", "check")
                   and not {"payment", "amount_paid", "cash_received", "order_draft_revision"}.intersection(body))
     if (require_payment_type and paper_entry is None and not require_full_payment
-            and not label_only and payment_method not in (payment_types.HOUSE, payment_types.COD, payment_types.WRITE_OFF)
+            and not label_only and payment_method not in (payment_types.HOUSE, payment_types.COD, payment_types.WRITE_OFF, payment_types.SPLIT)
             and (priced.payment_total is None or priced.payment_total <= order_pricing.ZERO)):
         return JSONResponse({"error": "Enter a payment amount greater than zero or choose Use full balance."}, 400)
     payment_label = payment_types.label(con, payment_method)
@@ -3617,7 +3669,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     check_number = payment_types.check_number(body.get("check_number"), payment_method)
     collect = paper_entry is None or paper_entry['paid']
     recorded_payment = float(priced.payment_total) if collect and priced.payment_total is not None else None
-    total_paid = recorded_payment
+    total_paid = 0 if payment_method == payment_types.SPLIT else recorded_payment
     try:
         cash = cash_tender.quote(payment_method, financials.cents(priced.payment_total) if collect else None, body.get('cash_received', body.get('retail_cash_given')) if collect else None)
     except (ValueError, DecimalException) as exc:
@@ -4148,6 +4200,8 @@ def status_change_error(con, row, new, user):
     if order_removal.pending(con,row['entity_id']):
         return 'This order has a removal pending. Complete or cancel removal before changing its status.',409
     if new.casefold() in financials.CANCELLED:
+        if split_payments.pending(con,row["entity_id"]):
+            return "Resolve the outstanding split card payment before canceling.",409
         if not user.allows("approvals"):
             return "A manager must approve cancellation changes.", 403
         if has_recorded_financial_activity(con, row["entity_id"]) and not order_refunds.can_cancel(con, row):
@@ -7276,6 +7330,10 @@ async def proposal_payments_add(pid: int, request: Request):
         elif kind != "payment" and not applies:
             already = con.execute("SELECT coalesce(sum(amount),0) FROM proposal_payments WHERE proposal_id=? AND kind=?", (pid,kind)).fetchone()[0]
             due = max(deposit["amount_cents"] - financials.cents(already), 0)
+        if 'split_due' in body and (not request_id or due is None or due!=body['split_due']
+                or method not in ('credit_card','check','cash') or financials.cents(amount)>due
+                or method=='check' and not check_number or method=='credit_card' and body.get('external_card_confirmed') is not True):
+            return JSONResponse({"error":"Review the proposal balance, check number or external card approval."},409)
         excess = max(financials.cents(amount) - due, 0) if due is not None else 0
         try:
             store_credit.confirmed(body, excess)
@@ -7306,7 +7364,7 @@ async def proposal_payments_add(pid: int, request: Request):
         payment_receipts.queue(sys.modules[__name__], con, event=f"proposal:{pid}:{cur.lastrowid}",
             location=row["location_id"] or 1, method=method, cents=financials.cents(amount) + excess,
             reference=f"Proposal #{pid} · {kind.capitalize()}", customer_id=row["primary_customer_id"],
-            proposal=row, paid_on=paid_on, credit=excess)
+            proposal=row, paid_on=paid_on, credit=excess, group_key=request_id)
     return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 

@@ -110,7 +110,7 @@ const POSCommon = Object.freeze({
     dialog.addEventListener("close", () => {revision++; if (pending) clearTimeout(pending); address.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
     return open;
   },
-  openReceiptEmail(eid, request) {
+  openReceiptEmail(eid, request, paymentId = null) {
     if (document.getElementById("receipt-email-dialog")) return;
     const dialog = document.createElement("dialog");
     dialog.id = "receipt-email-dialog";
@@ -126,7 +126,12 @@ const POSCommon = Object.freeze({
         <button type="button" id="receipt-email-send" disabled>Send receipt</button>
         <button type="button" id="receipt-email-close" class="secondary">Cancel</button>
       </div>`;
-    dialog.querySelector("#receipt-email-preview").href = `/print/${eid}/receipt`;
+    dialog.querySelector("#receipt-email-preview").href = `/print/${eid}/receipt`+(paymentId?"?payment="+paymentId:"");
+    if(paymentId){
+      dialog.querySelector("p").textContent="Enter this contributor’s email. The PDF includes only the selected payment.";
+      const send=request;
+      request=(url,body)=>send(url,body?{...body,payment_id:paymentId}:body);
+    }
     document.body.append(dialog);
     dialog.addEventListener("close", () => dialog.remove(), {once: true});
     const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");

@@ -209,13 +209,19 @@ def install(pos):
                                 register=user.register,kind='register')
                         if not recoverable:
                             return fail('Use the assigned Clover terminal to complete this card sale.',409)
+                if 'split_order_id' in raw:
+                    if not clover or raw.get('method') != 'credit_card' or raw.get('items') != []:
+                        raise ValueError('Use the split payment window on this order.')
+                    return dict(raw), 'credit_card', False, False
                 body=order_body(raw,settings,now)
                 if 'waive_credit_card_fee' in raw:
                     body['waive_credit_card_fee'] = raw['waive_credit_card_fee']
                 if 'designer' in raw:
                     body['designer']=raw['designer']
                 method=payment_types.tender_code(raw.get('method'))
-                if method==payment_types.HOUSE:
+                if method == payment_types.SPLIT:
+                    body['payment_method'] = method
+                elif method==payment_types.HOUSE:
                     if not body['customer_id']: raise ValueError('Choose a registered customer for a house-account charge.')
                     body.update(charge_to_house_account=True,payment_method=method)
                 else:

@@ -123,6 +123,7 @@ app/proposal_components.py
 app/proposal_contracts.py
 app/proposal_images.py
 app/quick_ticket.py
+app/split_payments.py
 app/receipt_printing.py
 app/receivables.py
 app/reconciliation.py
@@ -195,6 +196,8 @@ app/static/payment-repairs.js
 app/static/payroll.js
 app/static/phone-app.js
 app/static/pos-common.js
+app/static/split-payments.js
+app/static/split-payments.css
 app/static/pos-sw.js
 app/static/pos-touch-keyboard.css
 app/static/pos-touch-keyboard.js
