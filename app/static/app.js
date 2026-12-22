@@ -2461,6 +2461,7 @@ async function existingTicketCardEntry(eid, processor, cents, review) {
 const formItems = [];
 let shopSettings = {};
 let orderQuote = null;
+let orderCardFeeEnabled = null;
 let quoteTimer;
 let quoteRevision = 0;
 let savingOrder = false;
@@ -2612,6 +2613,7 @@ async function renderNewOrder() {
     if(state.tab!=="new")return;
   }
   shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
+  orderCardFeeEnabled = null;
   deliveryRoute = null;
   deliveryFeeOverride = false;
   deliveryPending = false;
@@ -2764,7 +2766,10 @@ async function renderNewOrder() {
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
         <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
-        <label id="p-waive-fee-field" hidden><span><input id="p-waive-fee" type="checkbox" autocomplete="off"> Waive card fee for this sale</span></label>
+        <div id="p-waive-fee-field">
+          <label><input id="p-waive-fee" type="checkbox" autocomplete="off" aria-describedby="p-waive-fee-help" disabled> Do not charge credit card fee</label>
+          <small id="p-waive-fee-help" class="sub"></small>
+        </div>
         <label id="p-amount-field"><span id="p-amount-label">Payment amount</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
@@ -2970,7 +2975,6 @@ async function renderNewOrder() {
   };
   $("#p-waive-fee").addEventListener("change", taxPreview);
   $("#p-method").addEventListener("change", () => {
-    $("#p-waive-fee-field").hidden = true;
     $("#p-waive-fee").checked = false;
     const charge = chargingHouseAccount();
     const cod=$("#p-method").value==="cod";
@@ -2983,7 +2987,7 @@ async function renderNewOrder() {
     $("#house-charge-help").hidden = !charge;
     const method = $("#p-method").value;
     const integrated = method === "credit_card" && types.order_card_mode;
-    const card = method === "credit_card" || method === "credit_card_offline";
+    const card = isOrderCardPayment(method);
     const required = requiresPaymentAmount(method);
     $("#credit-offline-help").textContent = integrated
       ? "Enter the card securely through CardPointe at checkout."
@@ -3875,8 +3879,24 @@ function requiredContactIssue() {
   }
   return "";
 }
+function isOrderCardPayment(method) {
+  return method === "credit_card" || method === "credit_card_offline";
+}
+
+function syncOrderFeeWaiver() {
+  const method = $("#p-method").value;
+  const card = isOrderCardPayment(method);
+  const waiver = $("#p-waive-fee");
+  $("#p-waive-fee-field").hidden = Boolean(method) && !card;
+  if (!card || orderCardFeeEnabled === false) waiver.checked = false;
+  waiver.disabled = savingOrder || !card || orderCardFeeEnabled === false;
+  $("#p-waive-fee-help").textContent = orderCardFeeEnabled === false
+    ? "This location does not charge a credit card fee."
+    : !method ? "Select Credit to use this option." : "";
+}
+
 function setOrderSaveDisabled(disabled) {
-  $("#p-waive-fee").disabled = savingOrder;
+  syncOrderFeeWaiver();
   syncWireOutReadiness();
   wireOutIntake?.refresh();
   const missingFields = highlightCheckoutRequirements();
@@ -3987,8 +4007,8 @@ function displayOrderQuote(q, inputs, el) {
     id.disabled = !q.tax_exempt;
     id.required = Boolean(q.tax_exempt);
   }
-  $("#p-waive-fee-field").hidden = inputs.payment_method !== "credit_card" || !q.can_waive_card_fee;
-  if (!q.can_waive_card_fee) $("#p-waive-fee").checked = false;
+  // Keep the location's last known fee policy while editing an incomplete order.
+  orderCardFeeEnabled = q.can_waive_card_fee;
   orderQuote = q;
   $("#p-cash")?.refreshCash?.();
   const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
