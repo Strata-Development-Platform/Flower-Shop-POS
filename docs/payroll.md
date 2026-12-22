@@ -8,7 +8,11 @@ Open **Timeclock Dashboard → Employees** as an owner or administrator. Create 
 
 ## Mobile clock-in and clock-out
 
-On your phone, choose **Shared timeclock → Install Timeclock App** below **Verify credentials**. Confirm the browser’s installation prompt. If a Timeclock setup page opens, tap **Install Timeclock App** there when available. Otherwise, in Chrome on Android, tap **⋮ → Install and create shortcut** or **Add to Home screen**, then **Install**. On iPhone or iPad use **Share → Add to Home Screen** in Safari.
+On your phone, choose **Shared timeclock → Install Timeclock App** below **Verify credentials**. Confirm the browser’s installation prompt. If a Timeclock setup page opens, tap **Install Timeclock App** there when available.
+
+- **Android** — If you see no browser controls, choose **Open in Chrome**. You can also find it under **Missing the Timeclock icon?** on the sign-in screen or **No Chrome menu?** during installation. If the phone stays in the POS, choose **Copy Timeclock link**, open Chrome from your phone’s app list and paste the link into a new tab.
+- **In Chrome** — Tap **⋮ → Install and create shortcut** or **Add to Home screen**, then **Install**. If Chrome offers only **Create shortcut**, choose it and tap **Add**. If Timeclock already appears in your app list, drag its icon to the home screen.
+- **iPhone or iPad** — Choose **Share → Add to Home Screen** in Safari.
 
 Sign in with your username or email and your current POS password. If you have a separate Timeclock password, use that instead. For a temporary POS password, finish changing it in the POS or ask an administrator to assign a Timeclock password. Signing in to the phone app does not open a POS session.
 

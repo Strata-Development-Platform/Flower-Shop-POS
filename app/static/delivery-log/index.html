@@ -45,6 +45,7 @@
       <div id="stops">
         <label for="driver-list">Delivery list</label>
         <select id="driver-list"><option value="">Master delivery list</option></select>
+        <button id="log-paper" type="button" class="secondary">Add a Paper Ticket Delivery</button>
         <div id="dispatch-updates" aria-live="polite"></div>
         <section class="stop-group" aria-labelledby="pending-title">
           <h2 id="pending-title">Deliveries to complete</h2><div id="pending-stops"></div>
@@ -62,7 +63,6 @@
         <button id="share" type="button" class="secondary">Share location</button>
         <p class="muted">Keep this screen open to send location updates to the shop.</p>
       </section>
-      <button id="log-paper" type="button" class="secondary">Log paper-ticket delivery</button>
       <button id="sign-out" type="button" class="secondary">Sign out</button>
     </div>
     <details id="install-help" class="panel">
@@ -86,7 +86,7 @@
   <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
-      <section class="panel" aria-label="Location sharing">
+      <section id="proof-location" class="panel" aria-label="Location sharing">
         <p id="proof-location-status" role="status">Location is off. Enable sharing or save without a location.</p>
         <button id="proof-enable-location" type="button" class="secondary">Enable location sharing</button>
       </section>
@@ -95,7 +95,7 @@
         <select id="paper-location"></select>
         <label for="paper-date">Delivery date</label>
         <input id="paper-date" type="date">
-        <label for="paper-time">Delivery time <span>(optional)</span></label>
+        <label for="paper-time">Scheduled time <span>(optional)</span></label>
         <input id="paper-time" type="time">
         <label for="paper-destination">Recipient or destination</label>
         <input id="paper-destination" maxlength="120" autocomplete="off">

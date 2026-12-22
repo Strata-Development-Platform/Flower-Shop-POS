@@ -8,12 +8,18 @@ const thisWeek = {start_day:"2027-01-04",end_day:"2027-01-10",current:"2027-01-0
 const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.current,
   previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",paid:15300}],paid:15300};
 
-test("shared sign-in opens Timeclock installation without submitting employee credentials", async t => {
+async function androidTimeclock(t, standalone=false) {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
   t.after(() => browser.close());
   const context = await browser.newContext({viewport:{width:320,height:720}, serviceWorkers:"block",
     userAgent:"Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/152.0 Mobile Safari/537.36"});
-  await context.addInitScript(() => Object.defineProperty(navigator,"install",{configurable:true,value:undefined}));
+  await context.addInitScript(standalone => {
+    Object.defineProperty(navigator,"install",{configurable:true,value:undefined});
+    if (standalone) {
+      const match = window.matchMedia;
+      window.matchMedia = query => query === "(display-mode: standalone)" ? {matches:true} : match(query);
+    }
+  }, standalone);
   context.setDefaultTimeout(6000);
   const page = await context.newPage(), origin = "https://shop.example.test";
   const html = readFileSync("app/static/index.html","utf8");
@@ -24,12 +30,14 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
     if (request.method() === "POST") posts.push(request.url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/pos") return route.fulfill({contentType:"text/html",body:
-      '<link rel="stylesheet" href="/static/app.css"><button id="open-timeclock">Open</button>'+dialog});
+      '<link rel="stylesheet" href="/static/app.css"><link rel="stylesheet" href="/static/timeclock/chrome.css">'+
+      '<button id="open-timeclock">Open</button>'+dialog});
     if (url.pathname === "/timeclock") return route.fulfill({path:"app/static/timeclock/index.html"});
     if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(url.pathname)) return route.fulfill({path:"app"+url.pathname});
     return route.fulfill({status:404,body:""});
   });
-  await page.goto(origin+"/pos");
+  await page.goto(origin+"/pos?order=42#today");
+  await page.addScriptTag({path:"app/static/timeclock/chrome.js"});
   await page.addScriptTag({path:"app/static/timeclock.js"});
   await page.evaluate(() => {
     window.$ = selector => document.querySelector(selector);
@@ -37,6 +45,11 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
   });
   await page.locator("#open-timeclock").click();
   const install = page.getByRole("link",{name:"Install Timeclock App"});
+  return {page,context,install,origin,posts};
+}
+
+test("shared sign-in opens Timeclock installation without submitting employee credentials", async t => {
+  const {page,context,install,origin,posts} = await androidTimeclock(t);
   assert.ok(await install.isVisible());
   assert.ok(await install.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
   await page.locator("[name=password]").fill("private fixture");
@@ -48,6 +61,9 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
   assert.ok(await app.locator("#login").isHidden());
   assert.ok(await app.locator("#install-now").isHidden());
   assert.match(await app.locator("#android-steps").innerText(),/Add to Home screen/);
+  await app.getByText("No Chrome menu?").click();
+  assert.ok(await app.getByRole("link",{name:/Open in Chrome/}).isVisible());
+  await app.getByText("No Chrome menu?").click();
   assert.equal(await app.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
   assert.equal(await app.locator("link[rel=manifest]").getAttribute("href"),"/timeclock/manifest.webmanifest");
   assert.equal(await app.evaluate(()=>window.opener),null);
@@ -86,6 +102,58 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
   assert.deepEqual(await page.evaluate(()=>window.installed), {activated:true, options:{
     manifest:origin+"/timeclock/manifest.webmanifest",manifestId:origin+"/timeclock"}});
   assert.equal(context.pages().length,2);
+  assert.deepEqual(posts,[]);
+});
+
+test("installed Android POS hands off only the shop's Timeclock URL without browser controls", async t => {
+  const {page,context,install,origin,posts} = await androidTimeclock(t,true);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator,"install",{value:async () => { window.wrongInstall = true; }});
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async text => { window.copied = text; }}});
+  });
+  await page.locator("[name=username]").fill("private worker");
+  await page.locator("[name=password]").fill("private password");
+  await install.click();
+  const chrome = page.getByRole("link",{name:/Open in Chrome/});
+  await chrome.waitFor();
+  const href = await chrome.getAttribute("href");
+  assert.equal(href, "intent://shop.example.test/timeclock?install=1#Intent;scheme=https;package=com.android.chrome;" +
+    "S.browser_fallback_url=" + encodeURIComponent(origin+"/timeclock#installation") + ";end");
+  assert.equal(await page.evaluate(()=>window.wrongInstall),undefined);
+  assert.equal(context.pages().length,1);
+  assert.equal(await page.locator("[name=username]").inputValue(),"");
+  assert.equal(await page.locator("[name=password]").inputValue(),"");
+  assert.ok(await page.locator("#timeclock-dialog").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.getByRole("button",{name:"Copy Timeclock link"}).click();
+  assert.equal(await page.evaluate(()=>window.copied),origin+"/timeclock");
+  await page.locator("#close-timeclock").click();
+  await page.locator("#open-timeclock").click();
+  assert.ok(await page.locator("#timeclock-credentials").isVisible());
+  assert.ok(await chrome.isHidden());
+
+  // Older installations can still route the fallback into an app-like window.
+  await page.goto(origin+"/timeclock#installation");
+  await chrome.waitFor();
+  assert.ok(await page.locator("#install-now").isHidden());
+  assert.equal(await chrome.getAttribute("href"),href);
+  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:undefined}));
+  await page.getByRole("button",{name:"Copy Timeclock link"}).click();
+  await page.getByText(/Touch and hold/).waitFor();
+  assert.equal(await page.evaluate(()=>String(getSelection())),origin+"/timeclock");
+  await page.locator("#install-close").click();
+  await page.getByRole("button",{name:"Missing the Timeclock icon?"}).click();
+  assert.ok(await chrome.isVisible());
+  assert.deepEqual(posts,[]);
+});
+
+test("opening the Chrome destination shows installation once and leaves a clean shortcut", async t => {
+  const {page,origin,posts} = await androidTimeclock(t);
+  await page.goto(origin+"/timeclock?install=1");
+  await page.locator("#android-steps").waitFor();
+  assert.equal(page.url(),origin+"/timeclock");
+  await page.reload();
+  assert.ok(await page.locator("#login").isVisible());
+  assert.ok(await page.locator("#install-guide").isHidden());
   assert.deepEqual(posts,[]);
 });
 

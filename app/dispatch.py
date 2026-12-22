@@ -1021,6 +1021,17 @@ def office(pos, day, body=None, location=None):
                     manage(db, pos, data, body)
                     return {"ok": True}
             else:
+                # Paper tickets are not POS orders. Display them on the master list
+                # without changing route revisions or including them in route plans.
+                data["paper"] = log.pending_paper_stops(db, day, [loc])
+                data["paper"].extend(dict(row) for row in db.execute("""
+                    SELECT p.ticket_reference, p.destination AS recipient, p.address,
+                           a.name AS delivered_by, 'delivered' AS outcome
+                    FROM delivery_log_paper p JOIN staff_accounts a ON a.id=p.driver_id
+                    WHERE p.location_id=? AND p.delivery_day=? AND p.entity_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM delivery_log_report_removals x
+                                    WHERE x.source='paper' AND x.record_id=p.id)
+                    ORDER BY p.id""", (loc, day)))
                 return data
         if mapping:
             return map_plan(pos, *inputs)

@@ -144,7 +144,9 @@ class IntakeCashTest(unittest.TestCase):
         self.assertEqual(result['cash_change_cents'],930)
         self.assertEqual(self.pos.post(self.owner,endpoint,body)['cash_change_cents'],930)
         self.pos.post(self.owner,endpoint,{**body,'cash_received':'30'},409)
-        unpaid = self.save(payment=None)['entity_id']
+        unpaid_ticket = self.order()
+        del unpaid_ticket['payment']  # Older unpaid order with a cash label and no payment fields.
+        unpaid = self.pos.post(self.owner, '/api/orders', unpaid_ticket)['entity_id']
         endpoint = f'/api/order/{unpaid}/payment-type'
         preview = self.pos.get(self.owner,endpoint)
         payload = {'method':'cash','mark_paid':True,'digest':preview['digest'],'reason':'Cash collected','cash_received':'20'}

@@ -757,6 +757,45 @@ class OperationalImporterTest(unittest.TestCase):
             0,
         )
 
+    def test_refresh_item_descriptions_on_installed_schema_preserves_payments(self):
+        from app import db_schema
+
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            db_schema.initialize(db)
+        path = self.bundle / "order-details.jsonl"
+        table = json.loads(json.dumps(DETAILS[0]))
+        product = table["tables"][0]["rows"][0]
+        product[0] = "Item"
+        path.write_text(json.dumps(table))
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        with sqlite3.connect(self.db) as db:
+            payments = db.execute("SELECT * FROM payments ORDER BY id").fetchall()
+            original = db.execute("SELECT id,name FROM order_items WHERE entity_id=1002").fetchone()
+            self.assertEqual(original[1], "Item")
+
+        product[0] = "Item\r\n  Iris bouquet\r\nBlue ribbon\r\nTall vase"
+        structured = {"entity_id": 1003, "items": [
+            {"name": "Item", "description": "Amaryllis", "recipe": "Red pot",
+             "variant": "Large", "qty": 1, "price": 20, "row_total": 20}
+        ]}
+        path.write_text(json.dumps(table) + "\n" + json.dumps(structured))
+        for _ in range(2):
+            code, out = self.apply("--resume")
+            self.assertEqual(code, 0, out)
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(json.loads(out)["balances_ok"])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT * FROM payments ORDER BY id").fetchall(), payments)
+            self.assertEqual(db.execute("SELECT id,name,recipe,qty,row_total FROM order_items "
+                                        "WHERE entity_id=1002").fetchall(),
+                             [(original[0], "Iris bouquet", "Blue ribbon\nTall vase", 1, 30)])
+            self.assertEqual(db.execute("SELECT name,recipe,variant,row_total FROM order_items "
+                                        "WHERE entity_id=1003").fetchall(),
+                             [("Amaryllis", "Red pot", "Large", 20)])
+
     def test_structured_capture_preserves_ticket_and_private_notes(self):
         detail = {
             "entity_id": 1002,

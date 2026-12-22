@@ -1,0 +1,13 @@
+.timeclock-chrome { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin: .85rem 0; }
+.timeclock-chrome a.btn, .timeclock-chrome button.secondary {
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  min-height: 46px; padding: .65rem; margin: 0; font-weight: 650; line-height: 1.35;
+}
+.timeclock-chrome a.btn {
+  border-radius: 10px; color: var(--accent-ink, white); background: var(--acc, #123f37); text-decoration: none;
+}
+.timeclock-chrome p, #installation .timeclock-chrome p { margin: 0; color: inherit; font-size: .95rem; }
+.timeclock-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem;
+  padding: .9rem; border-radius: 12px; background: var(--soft, #f0f5ef); font-size: .9rem; }
+.timeclock-copy strong { overflow-wrap: anywhere; user-select: all; }
+.timeclock-copy button { font-size: 1rem; }

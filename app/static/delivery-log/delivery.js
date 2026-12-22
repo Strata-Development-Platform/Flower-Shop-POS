@@ -131,7 +131,7 @@ function stopCard(stop) {
   const clock = stop.scheduled_time && clockLabel.format(new Date("2000-01-01T" + stop.scheduled_time + ":00Z"));
   const order = stop.increment_id ? "Order #" + stop.increment_id : "";
   const ticket = stop.ticket_reference ? "Paper ticket " + stop.ticket_reference : "Paper ticket";
-  const orderLabel = [order, stop.paper_id ? ticket : "", clock, stop.location_name].filter(Boolean).join(" · ");
+  const orderLabel = [order, stop.paper_id || stop.paper_stop_id ? ticket : "", clock, stop.location_name].filter(Boolean).join(" · ");
   const status = delivered ? ["Delivered", stop.delivered_by, stop.delivered_local].filter(Boolean).join(" · ")
     : stop.outcome === "attempted" ? "Delivery attempted" : "Pending delivery";
   card.append(node("p", orderLabel, "muted"),
@@ -322,7 +322,7 @@ async function refreshStops({keepMessage = false} = {}) {
   if (day !== displayedDay) {
     byId("stops").hidden = true;
     byId("day-label").textContent = "";
-    message("Loading deliveries…");
+    if (!keepMessage) message("Loading deliveries…");
   }
   try {
     const data = await api("stops" + (day ? "?date=" + encodeURIComponent(day) : ""));
@@ -452,17 +452,19 @@ function openProof(stop, mode = "order") {
   const add = mode === "add";
   byId("paper-fields").hidden = !paper;
   byId("paper-date").required = byId("paper-destination").required = paper;
-  byId("proof-details").hidden = add;
+  byId("proof-location").hidden = paper;
+  byId("proof-details").hidden = paper || add;
   byId("proof-details").open = false;
-  byId("proof-photo-fields").hidden = demoDelivery || add && stop.has_photo;
-  byId("signature-box").hidden = demoDelivery || add && stop.has_signature;
-  byId("proof-title").textContent = paper ? "Log paper-ticket delivery" : add ? "Add delivery proof" : "Mark delivered";
-  byId("save-proof").textContent = paper ? "Save delivery" : add ? "Save proof" : "Mark delivered";
+  byId("proof-photo-fields").hidden = paper || demoDelivery || add && stop.has_photo;
+  byId("signature-box").hidden = paper || demoDelivery || add && stop.has_signature;
+  byId("proof-title").textContent = paper ? "Add a Paper Ticket Delivery" : add ? "Add delivery proof" : "Mark delivered";
+  byId("save-proof").textContent = paper ? "Add to master list" : add ? "Save proof" : "Mark delivered";
   byId("proof-stop").textContent = stop ?
-    [stop.increment_id && "Order #" + stop.increment_id, stop.recipient].filter(Boolean).join(" · ") : "";
+    [stop.increment_id && "Order #" + stop.increment_id, stop.ticket_reference, stop.recipient].filter(Boolean).join(" · ") :
+    "Add this stop now. When you arrive, choose Mark delivered to add a photo and optional signature.";
   if (paper) {
     byId("paper-location").replaceChildren(...driverLocations.map(location => new Option(location.name, location.id)));
-    byId("paper-date").value = displayedDay <= today ? displayedDay : today;
+    byId("paper-date").value = displayedDay || today;
     paperRequest = deliveryRequestKey();
   }
   byId("proof-error").textContent = "";
@@ -471,6 +473,7 @@ function openProof(stop, mode = "order") {
   clearSignature();
   dialog.showModal();
   syncProofSave();
+  if (paper) return;
   if (demoDelivery) {
     byId("proof-enable-location").hidden = true;
     byId("proof-location-status").textContent = "Sample stops use the destination pin, a demo photo and a simulated signature. Your location stays private.";
@@ -506,19 +509,28 @@ byId("complete").onsubmit = async event => {
   byId("proof-photo-fields").disabled = submit.disabled = cancel.disabled = true;
   byId("proof-error").textContent = "";
   try {
+    if (proofMode === "paper") {
+      const date = byId("paper-date").value;
+      await api("paper-stops", {request_key: paperRequest, date,
+        location_id: Number(byId("paper-location").value), destination: byId("paper-destination").value.trim(),
+        time: byId("paper-time").value, address: byId("paper-address").value.trim(),
+        ticket_reference: byId("paper-reference").value.trim()});
+      dayInput.value = date;
+      listSelect.value = "";
+      displayedStops = "";
+      dialog.close();
+      message("Paper ticket added to the master delivery list.");
+      return;
+    }
     const photo = await proofPhoto.payload();
     const data = {date: activeStop?.delivery_date, recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
       actual_miles: byId("proof-miles").value,
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
     let endpoint;
-    if (proofMode === "paper") {
-      Object.assign(data, {request_key: paperRequest, date: byId("paper-date").value,
-        location_id: Number(byId("paper-location").value), destination: byId("paper-destination").value.trim(),
-        time: byId("paper-time").value, address: byId("paper-address").value.trim(),
-        ticket_reference: byId("paper-reference").value.trim()});
-      endpoint = "paper";
-    } else if (proofMode === "add") {
+    if (proofMode === "add") {
       endpoint = "proof/" + proofSource(activeStop);
+    } else if (activeStop.paper_stop_id) {
+      endpoint = "paper-stops/" + activeStop.paper_stop_id + "/delivered";
     } else {
       data.route = activeStop.route;
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
@@ -541,10 +553,6 @@ byId("complete").onsubmit = async event => {
       const action = proofMode === "add" ? "Save proof" : "Record this delivery";
       if (!window.confirm(action + " without a current GPS location? Choose Cancel to try location again.")) return;
       result = await api(endpoint, {...data, without_location: true});
-    }
-    if (proofMode === "paper") {
-      dayInput.value = data.date;
-      listSelect.value = ""; // Paper deliveries appear in the master list.
     }
     dialog.close();
     const saved = proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.";

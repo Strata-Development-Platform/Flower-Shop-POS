@@ -21,8 +21,22 @@ async function driverPage(t) {
     if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(path)) return route.fulfill({path:"app"+path});
     if (path === "/delivery-log/api/stops") {
       const selected = url.searchParams.get("date") || date;
-      return route.fulfill({json:{name:"Sam",today:date,date:selected,locations:[],
-        rows:selected === date ? [order,paper] : []}});
+      return route.fulfill({json:{name:"Sam",today:date,date:selected,locations:[{id:1,name:"Main"}],
+        rows:selected === date ? [order,paper,state.added].filter(Boolean) : []}});
+    }
+    if (request.method() === "POST" && path === "/delivery-log/api/paper-stops") {
+      state.entry = request.postDataJSON();
+      const {request_key, destination, ticket_reference} = state.entry;
+      state.added = {paper_stop_id:request_key,recipient:destination,ticket_reference,outcome:"pending",delivery_date:date};
+      return route.fulfill({json:{ok:true,paper_stop_id:request_key}});
+    }
+    if (request.method() === "POST" && state.entry && path === "/delivery-log/api/paper-stops/"+state.entry.request_key+"/delivered") {
+      const {photo,signature} = request.postDataJSON();
+      state.upload = Buffer.from(photo,"base64");
+      state.signature = Buffer.from(signature,"base64");
+      state.added = {paper_id:10,recipient:state.entry.destination,ticket_reference:state.entry.ticket_reference,
+        outcome:"delivered",has_photo:true,has_signature:true};
+      return route.fulfill({json:{ok:true,id:10}});
     }
     if (request.method() === "POST" && ["/delivery-log/api/stops/41/delivered","/delivery-log/api/proof/paper/9"].includes(path)) {
       const {photo,signature} = request.postDataJSON();
@@ -35,7 +49,7 @@ async function driverPage(t) {
     if (path.startsWith("/delivery-log/api/proof/")) {
       state.gets.push(path);
       if (state.status !== 200) return route.fulfill({status:state.status, json:{error:"Unavailable"}});
-      if (path.endsWith("/order/41/photo")) return route.fulfill({body:state.upload,contentType:"image/jpeg"});
+      if (path.endsWith("/order/41/photo") || path.endsWith("/paper/10/photo")) return route.fulfill({body:state.upload,contentType:"image/jpeg"});
       if (path.endsWith("/paper/9/photo")) return route.fulfill({path:"src/demo-photos/doorstep.webp",contentType:"image/webp"});
       if (path.endsWith("/signature")) return route.fulfill({body:state.signature,contentType:"image/png"});
     }
@@ -184,4 +198,36 @@ test("paper photos retry in the app and clear when a driver session expires", as
   assert.ok(await page.locator("#proof-viewer").isHidden());
   assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
   assert.deepEqual(state.gets,Array(3).fill("/delivery-log/api/proof/paper/9/photo"));
+});
+
+test("paper tickets stay pending until delivery and reopen both saved images after reload", async t => {
+  const {page,state} = await driverPage(t);
+  await page.getByRole("button",{name:"Add a Paper Ticket Delivery"}).click();
+  assert.ok(await page.locator("#proof-photo-fields").isHidden());
+  assert.ok(await page.locator("#signature-box").isHidden());
+  await page.locator("#paper-destination").fill("Casey");
+  await page.locator("#paper-reference").fill("P-10");
+  await page.getByRole("button",{name:"Add to master list"}).click();
+  const stop = page.locator("#pending-stops article").filter({hasText:"P-10"});
+  await stop.waitFor();
+  assert.equal(state.entry.location_id,1);
+  assert.equal(state.entry.date,state.date);
+  assert.equal(state.entry.photo,undefined);
+  assert.equal(state.entry.signature,undefined);
+  await page.reload();
+  await stop.getByRole("button",{name:"Mark delivered"}).click();
+  await page.locator("#gallery-photo").setInputFiles("src/demo-photos/doorstep.webp");
+  await page.getByText("Photo ready.").waitFor();
+  await signAndSave(page);
+  const saved = page.locator("#delivered-stops article").filter({hasText:"P-10"});
+  await saved.waitFor();
+  assert.equal(await stop.count(),0);
+  await page.reload();
+  await page.locator("#delivered-title").click();
+  for (const kind of ["photo","signature"]) {
+    await saved.getByRole("button",{name:"View "+kind}).click();
+    await page.getByRole("img",{name:"Saved delivery "+kind}).waitFor();
+    await page.getByRole("button",{name:"Close",exact:true}).click();
+  }
+  assert.deepEqual(state.gets,["/delivery-log/api/proof/paper/10/photo","/delivery-log/api/proof/paper/10/signature"]);
 });

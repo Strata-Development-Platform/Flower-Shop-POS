@@ -5,7 +5,9 @@ const labels = {in: "Clock in", out: "Clock out", break_paid: "Start paid break"
   break_unpaid: "Start unpaid break", break_end: "End break", transfer_in: "Transfer in"};
 const states = {off: "Off the clock", working: "Clocked in", on_break: "On break"};
 let auth, setup, pending, timer, deadline, busy = false, generation = 0;
-let installed = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const androidApp = window.timeclockChrome?.appWindow;
+// Android's standalone display mode alone cannot tell which app opened this page.
+let installed = !androidApp && (navigator.standalone === true || matchMedia("(display-mode: standalone)").matches);
 let installPrompt, useInstallAPI = typeof navigator.install === "function";
 
 function updateClock() {
@@ -284,8 +286,23 @@ const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
 el("android-steps").hidden = !android;
 el("apple-steps").hidden = !apple;
 el("desktop-steps").hidden = android || apple;
+if (androidApp) {
+  el("install").textContent = "Missing the Timeclock icon?";
+  el("install-steps").replaceChildren(window.timeclockChrome.controls());
+} else if (window.timeclockChrome) {
+  // Some embedded tabs report browser mode despite having no address bar.
+  const help = document.createElement("details");
+  help.innerHTML = "<summary>No Chrome menu?</summary>";
+  help.append(window.timeclockChrome.controls());
+  el("android-steps").before(help);
+}
 
 function updateInstallGuide(status) {
+  if (androidApp) {
+    installNow.hidden = true;
+    el("install-status").textContent = "If Timeclock is in your app list, drag its icon to your home screen. Otherwise, open it in Chrome to install.";
+    return;
+  }
   installNow.hidden = !useInstallAPI && !installPrompt;
   el("install-status").textContent = status || (installNow.hidden ?
     "Use your browser menu to add the Timeclock icon." : "Tap Install Timeclock App and confirm in your browser.");
@@ -313,7 +330,7 @@ function finishInstall() {
 }
 
 installation.hidden = installed;
-if (location.hash === "#installation") {
+if (location.hash === "#installation" || new URLSearchParams(location.search).get("install") === "1") {
   // A home-screen shortcut should return to sign-in, never to the installer.
   history.replaceState(null, "", location.pathname);
   openInstallGuide();

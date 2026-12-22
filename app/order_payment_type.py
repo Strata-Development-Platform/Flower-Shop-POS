@@ -337,10 +337,11 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
         unchanged = (order["payment_method"], order["payment_method_print"], order["house_account_due_date"]) == (method, label, due)
         before = {"method": order["payment_method"], "label": order["payment_method_print"],
                   "house_account_due_date": order["house_account_due_date"]}
-        # Preserve payment IDs, amounts, original evidence and collection dates/registers.
-        if not view["cod"] and method != payment_types.HOUSE and not approved_attempt:
+        # Only a type correction reclassifies a receipt. Collecting the remaining
+        # balance is a new payment, which can use a different tender.
+        if not mark_paid and not view["cod"] and method != payment_types.HOUSE and not approved_attempt:
             for payment in payments:
-                reference = check_number if "check_number" in body and not mark_paid else payment["check_number"]
+                reference = check_number if "check_number" in body else payment["check_number"]
                 db.execute("UPDATE payments SET method=?,check_number=? WHERE id=?", (method, reference, payment["id"]))
                 if reference != payment["check_number"]:
                     pos.audit(db, "payments", payment["id"], "check_number", payment["check_number"], reference)

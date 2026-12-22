@@ -66,6 +66,16 @@ function bindTimeclockTerminal() {
       feedback.textContent = "Open the shop’s HTTPS address to install the Timeclock app.";
       return;
     }
+    // An installed Android POS may capture the /timeclock link itself.
+    if (window.timeclockChrome?.appWindow) {
+      event.preventDefault();
+      reset(true);
+      form.hidden = true;
+      pane.replaceChildren(window.timeclockChrome.controls());
+      pane.hidden = false;
+      pane.querySelector("a").focus();
+      return;
+    }
     // The POS's own beforeinstallprompt belongs to the register, not Timeclock.
     if (manualInstall || typeof navigator.install !== "function") {
       dialog.close();

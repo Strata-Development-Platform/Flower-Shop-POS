@@ -496,7 +496,11 @@ def _captured_fields(record, detail):
         for number, item in enumerate(detail["items"], 1):
             require(isinstance(item, dict), "Expected a structured order item.")
             line = {"line_no": as_int(item.get("line_no")) or number}
-            for key in ("name", "variant", "category", "sku", "product_id"):
+            line["name"], notes = _product_name_and_notes(item.get("name"), item.get("description"))
+            recipe = text(item.get("recipe"))
+            if notes or recipe:
+                line["recipe"] = "\n".join(dict.fromkeys(filter(None, (notes, recipe))))
+            for key in ("variant", "category", "sku", "product_id"):
                 line[key] = text(item.get(key))
             for key in ("qty", "price", "subtotal", "tax", "discount", "row_total", "catalog_price"):
                 line[key] = money2(item.get(key))
@@ -550,6 +554,26 @@ def _apply_detail(record, detail):
             record["addresses"].append({"kind": kind, "raw": raw, **parse_address(raw)})
 
 
+def _product_name_and_notes(product, description=None):
+    """Use a real description when available and keep source-only Item labels."""
+    lines = [line.strip() for line in (text(product) or "").splitlines() if line.strip()]
+    extra = [line.strip() for line in (text(description) or "").splitlines() if line.strip()]
+    if extra and extra != lines and extra != lines[1:]:
+        lines.extend(extra)
+    if not lines:
+        return None, ""
+
+    name = lines.pop(0)
+    if name.casefold() == "item":
+        for index, line in enumerate(lines):
+            # A grid can list an identifier or size before the arrangement.
+            if line.casefold() in {"item", "standard"} or re.fullmatch(r"ID:\s*[A-Za-z0-9_-]+", line, re.I):
+                continue
+            name = lines.pop(index)
+            break
+    return name, "\n".join(lines)
+
+
 def _item_rows(rows_, headers):
     def col(*names):
         for name in names:
@@ -558,7 +582,8 @@ def _item_rows(rows_, headers):
         return None
 
     indexes = {
-        "product": col("product", "item", "description"),
+        "product": col("product", "item"),
+        "description": col("description"),
         "category": col("reporting category", "category"),
         "price": col("price"),
         "qty": col("qty", "quantity", "ordered"),
@@ -576,11 +601,13 @@ def _item_rows(rows_, headers):
                 return None
             return row[index]
 
-        product = str(get("product") or "")
-        name = product.split("\n")[0].strip() or None
-        match = re.search(r"ID:\s*([A-Za-z0-9_-]+)", product)
+        product = text(get("product")) or ""
+        description = text(get("description")) or ""
+        name, notes = _product_name_and_notes(product, description)
+        attributes = "\n".join((product, description))
+        match = re.search(r"ID:\s*([A-Za-z0-9_-]+)", attributes)
         sku = match.group(1) if match else None
-        variant = "Standard" if "Standard" in product else None
+        variant = "Standard" if "Standard" in attributes else None
         items.append(
             {
                 "line_no": line_no,
@@ -588,6 +615,7 @@ def _item_rows(rows_, headers):
                 "variant": variant,
                 "category": text(get("category")),
                 "sku": sku,
+                "recipe": notes,
                 "qty": money2(get("qty")),
                 "price": money2(get("price")),
                 "subtotal": money2(get("subtotal")),
