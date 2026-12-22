@@ -3,7 +3,7 @@
   "name": "Flower Shop POS",
   "short_name": "Shop POS",
   "start_url": "/pos",
-  "scope": "/",
+  "scope": "/pos",
   "display": "standalone",
   "background_color": "#f3f5f0",
   "theme_color": "#173a30",
