@@ -22,7 +22,14 @@ body { margin: 0; color: #1c2721; background: #edf2ef; font: 11pt/1.45 Arial, sa
 .event-info, .amounts, .signatures, tr { break-inside: avoid; }
 table { width: 100%; border-collapse: collapse; margin-bottom: .1in; }
 th, td { border-bottom: 1px solid #bac7be; padding: 3px 6px; text-align: right; }
+td { vertical-align: top; }
 th:first-child, td:first-child { text-align: left; }
+/* Give numeric columns a consistent starting width. Automatic table layout
+   expands them for larger values and wraps the description in the space left. */
+th:not(:first-child), td:not(:first-child) {
+  width: 7.5em; white-space: nowrap; overflow-wrap: normal; font-variant-numeric: tabular-nums;
+}
+th:nth-child(2), td:nth-child(2) { width: 4em; }
 .amounts { margin-left: auto; max-width: 3.25in; }
 .amounts > div { display: flex; justify-content: space-between; padding: 2px 6px; }
 .amounts > div:last-child { border-top: 1px solid var(--accent); font-weight: bold; }
@@ -33,7 +40,7 @@ th:first-child, td:first-child { text-align: left; }
 .proposal-cover p:first-child { text-transform: uppercase; letter-spacing: .08em; }
 .proposal-cover footer { font-size: 9pt; }
 .item-description { color: #49574f; font-size: 9pt; margin-top: 2px; }
-.worksheet td:last-child, .worksheet th:last-child { text-align: left; width: 46%; white-space: pre-wrap; }
+.worksheet td:last-child, .worksheet th:last-child { text-align: left; width: 46%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .shopping-list ul { padding-inline-start: .2in; }
 .client-copy { --tint: #eef4ed; --ink: #203a2b; }
 .client-copy header { display: grid; grid-template-columns: 1fr minmax(0, 1.65fr); gap: .24in;
@@ -74,6 +81,11 @@ th:first-child, td:first-child { text-align: left; }
   .dinner .imprint { text-align: left; }
   .client-copy .proposal-title { margin-top: .12in; }
   .contract { padding: .2in; }
+  table { display: block; overflow-x: auto; font-size: 9.5pt; }
+  th, td { padding: 3px; }
+  th:first-child, td:first-child { min-width: 7em; width: 100%; }
+  th:not(:first-child), td:not(:first-child) { width: 1%; }
+  .worksheet th:last-child, .worksheet td:last-child { min-width: 10em; }
   .wedding .proposal-cover { min-height: 60vh; }
   .client-copy .event-info { flex-wrap: wrap; }
 }
