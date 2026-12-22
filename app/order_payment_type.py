@@ -79,6 +79,7 @@ def pending_card(db, eid):
     row = db.execute("""SELECT c.*, g.id AS attempt_id, g.status, g.actor, g.environment, g.amount_cents
         FROM order_card_corrections c JOIN gateway_payment_attempts g ON g.checkout_key=c.checkout_key
         WHERE c.entity_id=? AND g.status IN ('pending','sending','uncertain','review','approved')
+        AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)
         AND NOT EXISTS (SELECT 1 FROM gateway_reversals v WHERE v.attempt_id=g.id
             AND v.status='verified' AND v.amount_cents=g.amount_cents)
         ORDER BY g.created_at LIMIT 1""", (eid,)).fetchone()

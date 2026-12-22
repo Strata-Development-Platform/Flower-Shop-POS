@@ -1093,6 +1093,8 @@ def register_collections(app, pos, data, user, audit):
                 return error("Integrated payment requires the verified payment service.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
+                if pos.gateway_attempts.closed(con, key):
+                    return error("Payment reference closed. Review the balance and use a new reference.",409)
                 active=con.execute("SELECT id,status,ledger_key FROM gateway_payment_attempts WHERE checkout_key=? AND environment=?",(key,gateway_environment)).fetchall()
                 if active and (len(active)!=1 or approved_gateway_attempt!=active[0][0]):
                     return error("Resolve the existing electronic payment before recording this collection.",409)

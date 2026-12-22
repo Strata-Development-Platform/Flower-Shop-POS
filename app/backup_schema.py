@@ -7,7 +7,7 @@ if __package__:
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .card_display import IMPORTED_SCHEMA as IMPORTED_ORDER_CARDS_SCHEMA
     from .card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
-    from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA, HISTORY_SCHEMA as CHECKOUT_HISTORY_SCHEMA
+    from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA, HISTORY_SCHEMA as CHECKOUT_HISTORY_SCHEMA, RESOLUTION_SCHEMA as CHECKOUT_RESOLUTION_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from .stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
     from .stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
@@ -26,7 +26,7 @@ else:
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from card_display import IMPORTED_SCHEMA as IMPORTED_ORDER_CARDS_SCHEMA
     from card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
-    from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA, HISTORY_SCHEMA as CHECKOUT_HISTORY_SCHEMA
+    from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA, HISTORY_SCHEMA as CHECKOUT_HISTORY_SCHEMA, RESOLUTION_SCHEMA as CHECKOUT_RESOLUTION_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
     from stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
@@ -69,6 +69,7 @@ OPTIONAL = {
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
     "gateway_checkout_history": CHECKOUT_HISTORY_SCHEMA,
+    "gateway_checkout_resolutions": CHECKOUT_RESOLUTION_SCHEMA,
     "gateway_card_display": GATEWAY_CARD_DISPLAY_SCHEMA,
     "clover_card_display": CLOVER_CARD_DISPLAY_SCHEMA,
     "imported_order_cards": IMPORTED_ORDER_CARDS_SCHEMA,

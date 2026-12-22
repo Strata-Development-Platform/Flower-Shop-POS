@@ -32,6 +32,12 @@ HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_checkout_history (
     kind TEXT, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
     created_at TEXT NOT NULL, rejected_at TEXT, interrupted_at TEXT
 )"""
+RESOLUTION_SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_checkout_resolutions (
+    checkout_key TEXT PRIMARY KEY, attempt_id TEXT UNIQUE, original_status TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL CHECK(amount_cents>0), admin_id INTEGER NOT NULL,
+    admin_name TEXT NOT NULL, verified_by TEXT NOT NULL, reason TEXT NOT NULL,
+    resolved_at TEXT NOT NULL
+)"""
 ACTIVE_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active
 ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'"""
 STAFF_PENDING_INDEX = """CREATE INDEX IF NOT EXISTS gateway_staff_pending
@@ -46,6 +52,7 @@ class StaffPaymentUnresolved(ValueError):
 def initialize(db):
     db.execute(SCHEMA)
     db.execute(HISTORY_SCHEMA)
+    db.execute(RESOLUTION_SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS gateway_checkout_lookup ON gateway_payment_attempts(checkout_key)")
     card_display.initialize(db)
     db.execute(ACTIVE_INDEX)
@@ -66,12 +73,26 @@ def transaction(db):
         db.rollback()
         raise
 
+def closed(db, key):
+    return db.execute("SELECT 1 FROM gateway_checkout_resolutions WHERE checkout_key=?", (key,)).fetchone() is not None
+
+
+def require_open(db, key):
+    if closed(db, key):
+        raise ValueError("This payment reference has been closed. Review the balance and use a new reference.")
+
+
 def get(db, attempt_id):
     cursor = db.execute("SELECT * FROM gateway_payment_attempts WHERE id=?", (attempt_id,))
     row = cursor.fetchone()
     if row is None:
         raise LookupError("Payment attempt not found.")
-    return dict(zip((col[0] for col in cursor.description), row))
+    result = dict(zip((col[0] for col in cursor.description), row))
+    # Keep the processor's original evidence intact. A manual resolution
+    # is terminal for all callers, including reconciliation after a timeout.
+    if result["provider"] == "cardpointe" and result["environment"] == "production" and closed(db, result["checkout_key"]):
+        result["status"] = "not_processed"
+    return result
 
 def prepare(db, *, checkout_key, provider, merchant, environment, amount_cents, actor, context_hash):
     for value in (checkout_key, provider, merchant, actor):
@@ -84,6 +105,7 @@ def prepare(db, *, checkout_key, provider, merchant, environment, amount_cents, 
     if environment not in ("uat", "production"):
         raise ValueError("Invalid environment.")
     with transaction(db):
+        require_open(db, checkout_key)
         row = db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND status <> 'declined'",
                          (checkout_key,)).fetchone()
         if row:
@@ -104,7 +126,9 @@ def claim(db, attempt_id):
     """Only the caller receiving True may send an authorization."""
     with transaction(db):
         return db.execute("""UPDATE gateway_payment_attempts SET status='sending',updated_at=?
-            WHERE id=? AND status='pending'""", (now(),attempt_id)).rowcount == 1
+            WHERE id=? AND status='pending' AND NOT EXISTS (
+                SELECT 1 FROM gateway_checkout_resolutions x WHERE x.checkout_key=gateway_payment_attempts.checkout_key)
+            """, (now(),attempt_id)).rowcount == 1
 
 def remember_interruption(db, row):
     if row["environment"] == "production" and row["provider"] == "cardpointe":
@@ -163,7 +187,9 @@ def post(db, attempt_id, *, ledger_writer):
 
 def unresolved(db):
     return [row[0] for row in db.execute("""SELECT id FROM gateway_payment_attempts
-        WHERE status IN ('sending','uncertain','review','approved') ORDER BY created_at""")]
+        WHERE status IN ('sending','uncertain','review','approved')
+        AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=gateway_payment_attempts.id)
+        ORDER BY created_at""")]
 
 def unresolved_staff(db, actor):
     """Return only this staff member's unfinished production references.
@@ -179,6 +205,7 @@ def unresolved_staff(db, actor):
     rows=db.execute(f"""SELECT g.checkout_key,g.status FROM gateway_payment_attempts g
         WHERE g.provider='cardpointe' AND g.environment='production' AND g.actor=?
         AND g.status IN ('pending','sending','uncertain','review','approved') {exclusion}
+        AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)
         ORDER BY g.created_at,g.id LIMIT 21""",(actor,)).fetchall()
     return [{"reference":row[0],"status":row[1]} for row in rows]
 
@@ -192,6 +219,7 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
             or on_reserve is not None and not callable(on_reserve)):
         raise ValueError("Invalid sandbox checkout.")
     with transaction(db):
+        require_open(db, checkout_key)
         for table in ("checkout_requests","account_collection_requests"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                 if db.execute(f"SELECT 1 FROM {table} WHERE request_key=?",(checkout_key,)).fetchone():
@@ -229,6 +257,7 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
             or (on_reserve is not None and not callable(on_reserve))):
         raise ValueError("Invalid production payment context.")
     with transaction(db):
+        require_open(db, checkout_key)
         rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? ORDER BY created_at DESC",
                         (checkout_key,)).fetchall()
         if rows:

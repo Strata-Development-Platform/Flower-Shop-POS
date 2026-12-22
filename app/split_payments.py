@@ -135,6 +135,7 @@ def pending(db, eid, key=""):
     return bool(
         db.execute(
             """SELECT 1 FROM gateway_payment_attempts WHERE checkout_key GLOB ? AND checkout_key!=?
+            AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=gateway_payment_attempts.id)
             AND status NOT IN ('declined','posted')""",
             (prefix, key),
         ).fetchone()
@@ -161,6 +162,7 @@ def quote(pos, db, eid, body, *, order=None):
                 """SELECT g.checkout_key FROM gateway_payment_attempts g
                 JOIN gateway_recovery_drafts d USING(checkout_key)
                 WHERE g.checkout_key GLOB ? AND g.provider='cardpointe' AND g.environment='production'
+                AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)
                 AND g.status NOT IN ('declined','posted') AND d.kind='order' AND g.actor=d.actor
                 AND d.actor=? AND d.location_id=? AND d.register_id=?""",
                 (f"sp{eid}_*", str(user.id), user.location, user.register),

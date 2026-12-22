@@ -54,7 +54,8 @@ def posted(db,key):
     return db.execute("SELECT 1 FROM checkout_requests WHERE request_key=?",(key,)).fetchone() is not None
 
 def payment_pending(db,key):
-    return db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status<>'declined'",(key,)).fetchone() is not None
+    return db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE checkout_key=? AND status<>'declined'
+        AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)""",(key,)).fetchone() is not None
 
 def read(db,key,user):
     validate_key(key)
@@ -83,7 +84,7 @@ def save(db,key,user,revision,payload,stamp):
             raise ValueError("This draft changed in another window. Reopen it from Draft Orders.")
         declined=db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status='declined'",(key,)).fetchone()
         rejected=db.execute("SELECT 1 FROM gateway_checkout_history WHERE checkout_key=? AND rejected_at IS NOT NULL",(key,)).fetchone()
-        if declined or rejected:
+        if declined or rejected or db.execute("SELECT 1 FROM gateway_checkout_resolutions WHERE checkout_key=?", (key,)).fetchone():
             # Both a confirmed decline and a fenced, unsent checkout require a fresh key.
             new_key=uuid.uuid4().hex
             db.execute("UPDATE order_intake_drafts SET deleted=1,payload='{}',revision=revision+1 WHERE draft_id=?",(key,))

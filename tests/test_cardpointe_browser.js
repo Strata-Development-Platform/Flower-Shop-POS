@@ -1427,3 +1427,43 @@ test('transaction register loads on demand, supports lookup and only inquires on
   assert.deepEqual(calls.filter(x=>x.url),[{url:'/api/settings/cardpointe/production/review/attempt1/inquire',body:{}}]);
   assert.equal(await page.locator('img').count(),0);
 });
+
+test('manual resolution needs explicit processor verification, is cancellable and displays the audit record',options,async t=>{
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('async function bindCardPointeReview('),end=source.indexOf('\nasync function bindCardPointeTerminal(',start);
+  await page.evaluate(async code=>{
+    window.actions=[];window.money=x=>String(x);
+    const original={operation:'payment',channel:'order',id:'attempt1',attempt_id:'attempt1',reference:'fixture-checkout-01',
+      checkout_key:'fixture-checkout-01',status:'uncertain',amount_cents:9398,employee:'Cashier',time:'11:45 AM',
+      updated_at:'original-time',can_resolve:true};
+    window.jget=async url=>{
+      if(url.endsWith('/review'))return {attempts:[],refunds:[],recent_posted:[]};
+      return {page:1,zone:'America/New_York',rows:[actions.length ? {...original,status:'not_processed',can_resolve:false,
+        admin_name:'Fixture Admin',verified_by:'CardPointe support',resolved:'1:00 PM',reason:'Interrupted checkout'} : original]};
+    };
+    window.jpost=async(url,body)=>{actions.push({url,body});return {checkout_key:original.checkout_key,status:'not_processed'};};
+    (0,eval)(code);await bindCardPointeReview(document.querySelector('#mount'));
+  },source.slice(start,end));
+  await page.getByText('CardPointe transaction register').click();
+  const resolve=page.getByRole('button',{name:'Resolve as Not Processed'});
+  await resolve.click();
+  const dialog=page.getByRole('dialog');
+  assert.match(await dialog.innerText(),/93.98.*fixture-checkout-01/);
+  await dialog.getByText("Cancel").click();
+  await resolve.click();
+  await dialog.getByText("Confirm resolution").click();
+  await dialog.getByLabel("Verification source").selectOption({label:"CardPointe support"});
+  await dialog.getByLabel("Reason").selectOption({label:"Interrupted checkout"});
+  await dialog.getByText("Confirm resolution").click();
+  assert.deepEqual(await page.evaluate(()=>actions),[]);
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByText("Confirm resolution").click();
+  await page.locator("tbody").getByText("Not processed · admin confirmed").waitFor();
+  assert.equal(await resolve.count(),0);
+  await page.getByText("Processor details").click();
+  await page.getByText(/Resolved by · Fixture Admin/).waitFor();
+  assert.deepEqual(await page.evaluate(()=>actions),[{url:'/api/settings/cardpointe/production/resolve-not-processed',
+    body:{checkout_key:'fixture-checkout-01',attempt_id:'attempt1',status:'uncertain',updated_at:'original-time',
+      amount_cents:9398,verified_by:'CardPointe support',reason:'Interrupted checkout',confirmed:true}}]);
+});

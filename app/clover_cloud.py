@@ -108,6 +108,9 @@ def reserve(db, user, config, quote, draft):
         raise ValueError("Use a separate POS database for each Clover environment and merchant.")
     if db.execute("SELECT 1 FROM checkout_requests WHERE request_key=?", (key,)).fetchone():
         raise ValueError("Checkout already saved.")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='gateway_checkout_resolutions'").fetchone() and db.execute(
+            "SELECT 1 FROM gateway_checkout_resolutions WHERE checkout_key=?", (key,)).fetchone():
+        raise ValueError("This payment reference has been closed.")
     if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=?", (key,)).fetchone():
         raise ValueError("Checkout already has a payment attempt.")
     db.execute("""INSERT INTO clover_sales(checkout_key,external_id,actor,location,register,environment,

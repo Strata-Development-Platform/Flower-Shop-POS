@@ -3039,7 +3039,8 @@ async def production_payment_recovery_draft(request: Request,checkout_key: str):
     try:
         with closing(get_db()) as db:
             row=db.execute("""SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND actor=?
-                AND provider='cardpointe' AND environment='production' AND status!='declined'""",
+                AND provider='cardpointe' AND environment='production' AND status!='declined'
+                AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=gateway_payment_attempts.id)""",
                 (checkout_key,str(u.id))).fetchone()
             if not row: raise LookupError
             result=gateway_recovery_drafts.get(db,SECRET,key=checkout_key,actor=str(u.id),location=u.location,register=u.register)
@@ -3081,6 +3082,7 @@ async def production_review_queue(request: Request):
                     THEN 'storefront' ELSE 'staff' END AS channel
             FROM gateway_payment_attempts g WHERE g.provider='cardpointe' AND g.environment='production'
             AND g.status IN ('pending','sending','uncertain','review','approved')
+            AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)
             ORDER BY g.created_at DESC LIMIT 200""")]
         refunds=[{**dict(row),"channel":"checkout"} for row in db.execute("""SELECT request_key,attempt_id,status,
             amount_cents,actor,updated_at FROM gateway_refund_intents WHERE status!='posted'
@@ -3135,6 +3137,30 @@ async def production_review_inquire(request: Request,attempt_id: str):
     if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS required."},403)
     return await run_in_threadpool(admin_production_inquire,attempt_id)
+
+
+def resolve_unprocessed_checkout(token, operator, body):
+    headers = {"Cache-Control":"no-store"}
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG), closing(get_rw()) as db:
+            result = cardpointe_register.resolve(sys.modules[__name__], db, token, operator, body)
+            return JSONResponse(result, headers=headers)
+    except PermissionError:
+        return JSONResponse({"error":"Administrator session changed. Sign in again."}, 403, headers=headers)
+    except (OSError, sqlite3.Error, LookupError, cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Cannot verify or close this checkout. Do not charge again."}, 409, headers=headers)
+    except ValueError as exc:
+        return JSONResponse({"error":str(exc)}, 409, headers=headers)
+
+
+@app.post("/api/settings/cardpointe/production/resolve-not-processed")
+async def production_resolve_not_processed(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme != "https" or request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS required."}, 403)
+    body = await json_object(request, 4096)
+    return await run_in_threadpool(resolve_unprocessed_checkout, request.cookies.get(COOKIE), staff.CURRENT.get(), body)
 
 
 def admin_recovery_retention_action(token,operator,body,operation):
@@ -3428,6 +3454,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 or body.get('wire_out') is not None):
             return JSONResponse({'error':'Sandbox test accounts may be used only for local sandbox orders.'},409)
         if request_key:
+            if gateway_attempts.closed(con, request_key):
+                return JSONResponse({"error":"Payment reference closed. Review the balance and use a fresh checkout."},409)
             saved = con.execute("SELECT * FROM checkout_requests WHERE request_key=?", (request_key,)).fetchone()
             if saved:
                 if gateway_preflight:
@@ -4797,6 +4825,7 @@ def cardpointe_pos_unresolved(db, actor):
     return [dict(row) for row in db.execute("""SELECT g.checkout_key AS reference,g.status,g.environment
         FROM gateway_payment_attempts g WHERE g.provider='cardpointe' AND g.actor=?
         AND g.status IN ('pending','sending','uncertain','review','approved')
+        AND NOT EXISTS (SELECT 1 FROM gateway_checkout_resolutions x WHERE x.attempt_id=g.id)
         AND NOT EXISTS (SELECT 1 FROM storefront_payment_sessions s WHERE s.request_key=g.checkout_key)
         AND NOT EXISTS (SELECT 1 FROM gateway_reversals v WHERE v.attempt_id=g.id
             AND v.status='verified' AND v.amount_cents=g.amount_cents)

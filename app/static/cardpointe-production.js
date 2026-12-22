@@ -19,6 +19,11 @@
     error.notSent=true;
     return error;
   }
+  function resolved(key){
+    const error=new Error("An administrator confirmed this payment was not processed. Review the balance and start a new payment. Reference: "+key+".");
+    error.notSent=true;
+    return error;
+  }
   function checkoutKind(routes){
     return routes.submit==="/api/orders/cardpointe/production/submit"?"order":
       routes.submit==="/api/register/cardpointe/production/submit"?"register":"collection";
@@ -41,6 +46,11 @@
       document.body.append(dialog);dialog.showModal();
     });
   }
+  function confirmedUnpaid(row,key){
+    if(row?.status!=="not_processed")return false;
+    if(row.checkout_key!==key)throw unresolved("The resolution belongs to a different checkout.",key);
+    return true;
+  }
   async function checkout(order,api,routes){
     const kind=checkoutKind(routes),config=await api.get(contextUrl(kind));
     let key=order.request_key;
@@ -58,7 +68,7 @@
       if(prior){
         let evidence;
         try{evidence=await api.get(recoveryUrl(prior));}catch(_){throw unresolved("A prior card payment remains unresolved.",prior);}
-        if(["posted","declined","not_sent"].includes(evidence.status))clear(prior);
+        if(confirmedUnpaid(evidence,prior)||["posted","declined","not_sent"].includes(evidence.status))clear(prior);
         else throw unresolved("Integrated payments are disabled but a prior payment remains unresolved.",prior);
       }
       return {offline:true};
@@ -70,7 +80,7 @@
       let evidence;
       try{evidence=await api.get(recoveryUrl(previous));}
       catch(_){throw unresolved("A prior payment could not be verified.",previous);}
-      if(["declined","not_sent"].includes(evidence.status))clear(previous);
+      if(confirmedUnpaid(evidence,previous)||["declined","not_sent"].includes(evidence.status))clear(previous);
       else if(["pending","sending","review","uncertain","approved","posted"].includes(evidence.status)){
         let restored=null;
         {
@@ -102,6 +112,7 @@
     try{existing=await api.get(recoveryUrl(key));}
     catch(error){if(error.status!==404)throw unresolved("Payment status unavailable.",key);}
     if(existing){
+      if(confirmedUnpaid(existing,key)){clear(key);throw resolved(key);}
       if(existing.status==="not_sent"){clear(key);throw notSent(key);}
       if(existing.status==="declined"){clear(key);throw declined();}
       if(existing.status!=="pending"){
@@ -109,6 +120,7 @@
         if(["sending","review","uncertain"].includes(existing.status)){
           try{existing=await api.post(recoveryUrl(key),{});}catch(_){throw unresolved("Processor verification unavailable.",key);}
         }
+        if(confirmedUnpaid(existing,key)){clear(key);throw resolved(key);}
         if(existing.status==="declined"){clear(key);throw declined();}
         if(!["approved","posted"].includes(existing.status))throw unresolved("Payment status is "+existing.status+".",key);
         try{
@@ -184,6 +196,7 @@
               evidence=await api.post(recoveryUrl(key),{});
           }catch(_){evidence=null;}
           if(matches(evidence)){
+            if(evidence.status==="not_processed"){clear(key);finish(resolved(key));return;}
             if(evidence.status==="not_sent"){clear(key);finish(notSent(key));return;}
             if(evidence.status==="declined"){clear(key);finish(declined());return;}
             if(["approved","posted"].includes(evidence.status)){
@@ -222,6 +235,15 @@
     if(!key)return "";
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))
       return "A previous card payment needs administrator review. Do not collect another card payment.";
+    if(local){
+      try{
+        const previous=await api.get(recoveryUrl(local));
+        if(previous?.checkout_key===local && previous.status==="not_processed"){
+          clear(local);
+          return resolved(local).message;
+        }
+      }catch(_){ /* Keep the reference until a verified result is available. */ }
+    }
     if(!config.enabled&&!config.recovery_enabled)
       return "A previous card payment needs review while integrated payments are unavailable. Ask an administrator before collecting another card payment.";
     let draft;
@@ -246,6 +268,7 @@
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("No saved checkout is available for this employee and register.");
     if(pending()===key){
       const state=await api.get(recoveryUrl(key));
+      if(state?.checkout_key===key && state.status==="not_processed"){clear(key);throw resolved(key);}
       if(state?.checkout_key===key && state.status==="not_sent"){clear(key);throw notSent(key);}
       if(state?.checkout_key===key && state.status==="declined"){clear(key);throw declined();}
     }

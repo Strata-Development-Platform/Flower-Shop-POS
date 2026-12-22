@@ -4265,7 +4265,8 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     savingOrder=false;
   }
   const confirmedFingerprint=JSON.stringify({...body, offlineCard});
-  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: (!sandbox && draft?.key) || uniquePaymentKey()};
+  if (pendingCheckout?.fingerprint !== confirmedFingerprint || (!sandbox && draft?.key && draft.key !== pendingCheckout?.key))
+    pendingCheckout = {fingerprint:confirmedFingerprint, key: (!sandbox && draft?.key) || uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
   status.textContent = "Saving order…";
@@ -6478,7 +6479,7 @@ function bindTransactionRegister(panel, refreshReview) {
   const box=document.createElement("details");
   box.className="panel";
   box.innerHTML=`<summary><strong>CardPointe transaction register</strong></summary>
-    <p class="sub">Production activity recorded by this POS, including declined payments, refunds and voids. Check CardPointe if a payment is missing. A quote alone does not confirm the outcome.</p>
+    <p class="sub">Production activity recorded by this POS, including declined payments, refunds and voids. Check CardPointe if a payment is missing. A quote alone does not confirm the outcome. To find a saved draft from an older warning, search with only the full checkout reference and amount.</p>
     <form class="bar" autocomplete="off">
       <label>Reference or order <input type="search" name="reference" maxlength="128" placeholder="Checkout, processor or order"></label>
       <label>Amount ($) <input type="number" name="amount" min="0" max="9999999.99" step="0.01" placeholder="0.00"></label>
@@ -6489,6 +6490,7 @@ function bindTransactionRegister(panel, refreshReview) {
         <option value="interrupted">Interrupted, including recovered</option>
         <option value="posted">Posted</option><option value="approved">Approved, awaiting posting</option>
         <option value="declined">Declined</option><option value="not_sent">Stopped before authorization</option>
+        <option value="not_processed">Not processed · admin confirmed</option>
         <option value="quoted">Quote only</option><option value="pending">Reserved</option>
         <option value="sending">Sending</option><option value="uncertain">Uncertain</option>
         <option value="review">Review</option><option value="verified">Reversal verified</option>
@@ -6503,8 +6505,67 @@ function bindTransactionRegister(panel, refreshReview) {
   const back=box.querySelector("[data-back]"), next=box.querySelector("[data-next]"), label=box.querySelector("[data-page]");
   const outcomes={approved:"Approved · recover checkout",posted:"Posted",sending:"Sending",uncertain:"Uncertain",
     pending:"Reserved",review:"Needs review",declined:"Declined",verified:"Verified · not posted",
-    not_sent:"Stopped before authorization",quoted:"Quote only · no attempt recorded"};
+    not_processed:"Not processed · admin confirmed",not_sent:"Stopped before authorization",quoted:"Quote only · no attempt recorded"};
   let page=1, filters="", sequence=0;
+  function resolutionButton(row){
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent="Resolve as Not Processed";
+    button.onclick=()=>{
+      const dialog=document.createElement("dialog");
+      dialog.setAttribute("aria-label","Resolve as Not Processed");
+      dialog.style.maxWidth="min(32rem, 95vw)";
+      dialog.innerHTML=`<form autocomplete="off">
+        <h3>Resolve as Not Processed</h3>
+        <p data-checkout></p><p data-info class="sub"></p>
+        <p>This permanently closes the original payment reference and releases any stock hold. The order stays unpaid. No charge, refund or void will be sent.</p>
+        <p><label>Verification source <select name="verified_by" required>
+          <option value="">Choose verification</option><option>CardPointe support</option>
+          <option>Merchant support</option><option>Processor transaction report</option>
+        </select></label></p>
+        <p><label>Reason <select name="reason" required>
+          <option value="">Choose reason</option><option>Interrupted checkout</option>
+          <option>Authorization never received</option><option>Terminal communication failure</option>
+        </select></label></p>
+        <label><input type="checkbox" required name="confirmed"> I verified with the processor that this payment has no approval, pending authorization or charge.</label>
+        <p role="alert"></p>
+        <div class="bar"><button type="button">Cancel</button><button type="submit">Confirm resolution</button></div>
+      </form>`;
+      dialog.querySelector("[data-checkout]").textContent=money(row.amount_cents/100)+" · "+row.time+" · "+row.checkout_key;
+      dialog.querySelector("[data-info]").textContent=row.status==="draft"
+        ?"Saved draft only. The amount was entered by you. The time is the last draft update."
+        :[outcomes[row.status],row.employee,row.location,row.register_name,row.attempt_id].filter(Boolean).join(" · ");
+      const review=dialog.querySelector("form"), cancel=review.querySelector('[type="button"]');
+      const submit=review.querySelector('[type="submit"]'), warning=review.querySelector('[role="alert"]');
+      cancel.onclick=()=>dialog.close();
+      dialog.oncancel=event=>{if(submit.disabled)event.preventDefault();};
+      dialog.onclose=()=>dialog.remove();
+      review.onsubmit=async event=>{
+        event.preventDefault();
+        if(submit.disabled || !review.reportValidity())return;
+        const body={checkout_key:row.checkout_key,attempt_id:row.attempt_id,status:row.status,
+          updated_at:row.updated_at,amount_cents:row.amount_cents,verified_by:review.elements.verified_by.value,
+          reason:review.elements.reason.value,confirmed:review.elements.confirmed.checked};
+        for(const control of review.elements)control.disabled=true;
+        warning.textContent="Checking the original reference…";
+        try{
+          const result=await jpost("/api/settings/cardpointe/production/resolve-not-processed",body);
+          if(result?.status!=="not_processed" || result.checkout_key!==row.checkout_key)
+            throw new Error("Resolution could not be confirmed. Refresh the register before continuing.");
+          dialog.close();
+          await load(page,"Resolved "+row.checkout_key+" as not processed. Review the balance before starting a fresh payment. ");
+          await refreshReview();
+        }catch(error){
+          warning.textContent=error.message;
+          for(const control of review.elements)control.disabled=false;
+          review.elements.confirmed.checked=false;
+        }
+      };
+      document.body.append(dialog);
+      dialog.showModal();
+    };
+    return button;
+  }
   function render(row,tbody){
     const tr=tbody.insertRow();
     const cell=value=>{const td=tr.insertCell();td.textContent=value;return td;};
@@ -6523,7 +6584,9 @@ function bindTransactionRegister(panel, refreshReview) {
     for(const [name,value] of [["Original checkout",row.reference!==row.checkout_key && row.checkout_key],
       ["Original processor order ID",row.attempt_id],["Refund order ID",row.operation==="refund" && row.id],
       ["Retrieval reference",row.retrieval_ref],
-      ["Original ledger",row.ledger_key],["Updated",row.updated]]){
+      ["Original ledger",row.ledger_key],["Updated",row.updated],["Previous status",row.original_status],
+      ["Resolved by",row.admin_name],["Resolution time",row.resolved],["Verification",row.verified_by],
+      ["Reason",row.reason],["Amount source",row.original_status==="draft" && "Entered by administrator"]]){
       if(!value)continue;
       const line=document.createElement("div");line.textContent=name+" · "+value;details.append(line);
     }
@@ -6548,6 +6611,7 @@ function bindTransactionRegister(panel, refreshReview) {
       };
       actions.append(verify);
     }
+    if(row.can_resolve)actions.append(resolutionButton(row));
   }
   async function load(number, notice=""){
     const current=++sequence;
@@ -6558,6 +6622,10 @@ function bindTransactionRegister(panel, refreshReview) {
       if(current!==sequence)return;
       page=report.page;
       message.textContent=notice+(report.rows.length?"Activity shown in "+report.zone+".":"No matching POS records. Confirm missing payments with CardPointe before collecting again.");
+      if(report.draft){
+        message.textContent=notice+"Saved draft found for "+report.draft.checkout_key+". No processor attempt recorded. Verify the amount independently.";
+        output.append(resolutionButton(report.draft));
+      }
       if(report.rows.length){
         const table=document.createElement("table");table.className="grid";table.style.minWidth="62rem";
         table.innerHTML="<thead><tr><th>Time</th><th>Source</th><th>Amount</th><th>Outcome</th><th>Employee / register</th><th>Reference</th><th>Review</th></tr></thead>";
