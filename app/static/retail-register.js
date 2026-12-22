@@ -171,7 +171,7 @@
     const area = $("sale-result");
     area.hidden = false;
     const message = document.createElement("p");
-    message.textContent = `Sale ${result.increment_id} saved.${Number(result.change) > 0 ? " Change: " + money(result.change) : ""}`;
+    message.textContent = `Sale ${result.increment_id} saved.${result.remaining>0?" Balance due "+money(result.remaining/100)+". Open the ticket to resume.":""}${Number(result.change) > 0 ? " Change: " + money(result.change) : ""}`;
     const receipt = document.createElement("a");
     receipt.href = result.receipt_url;
     receipt.target = "_blank";

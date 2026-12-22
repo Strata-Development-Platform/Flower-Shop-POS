@@ -362,6 +362,9 @@ def authorize_request(request, user):
                 field = "fulfillment_location_id"
             if request.method not in {"GET", "HEAD", "OPTIONS"} and order_removal.pending(con,eid) and action not in {"manage_order_removal", "preview_order_removal"}:
                 return False
+            if action in {"delete_order","manage_order_removal","correct_order","void_item","order_edit_save",
+                          "order_payment_type_correct","order_payment_type_card","record_checkout_refund"} and split_payments.pending(con,eid):
+                return False
             if action == "driver_outcome":
                 return staff.authorized(user, permission)
             if action in {"collect_invoice", "invoice_for_collection"}:
@@ -1231,7 +1234,9 @@ def order_detail(eid):
             out["checkout_refundable"] = [
                 {**row, "label": (f"{split_labels[row['id']]} · Payment #{row['id']}" if row['id'] in split_labels
                                   else payment_types.label(con, row["method"])),
-                 "gateway_linked":gateway_checkout.linked_payment(con,row["id"])}
+                 "gateway_linked":gateway_checkout.linked_payment(con,row["id"]),
+                 "clover":bool(clover_cloud.installed(con) and con.execute(
+                    "SELECT 1 FROM clover_sales WHERE payment_id=?",(row["id"],)).fetchone())}
                 for row in order_refunds.refundable(con, eid, user.location)
             ]
             out["refund_collections"] = [
@@ -4195,6 +4200,8 @@ def status_change_error(con, row, new, user):
     if order_removal.pending(con,row['entity_id']):
         return 'This order has a removal pending. Complete or cancel removal before changing its status.',409
     if new.casefold() in financials.CANCELLED:
+        if split_payments.pending(con,row["entity_id"]):
+            return "Resolve the outstanding split card payment before canceling.",409
         if not user.allows("approvals"):
             return "A manager must approve cancellation changes.", 403
         if has_recorded_financial_activity(con, row["entity_id"]) and not order_refunds.can_cancel(con, row):
@@ -7357,7 +7364,7 @@ async def proposal_payments_add(pid: int, request: Request):
         payment_receipts.queue(sys.modules[__name__], con, event=f"proposal:{pid}:{cur.lastrowid}",
             location=row["location_id"] or 1, method=method, cents=financials.cents(amount) + excess,
             reference=f"Proposal #{pid} · {kind.capitalize()}", customer_id=row["primary_customer_id"],
-            proposal=row, paid_on=paid_on, credit=excess)
+            proposal=row, paid_on=paid_on, credit=excess, group_key=request_id)
     return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 

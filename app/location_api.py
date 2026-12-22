@@ -841,6 +841,9 @@ def register_collections(app, pos, data, user, audit):
         return await run_in_threadpool(account_invoice_details, customer_id, invoice_id)
 
     def account_payment_inputs(body):
+        payer = body.get("payer", "")
+        if not isinstance(payer,str) or len(payer)>100 or not payer.isprintable():
+            raise ValueError("Enter a payer name on one line, up to 100 characters.")
         method = payment_types.tender_code(body.get("method"))
         if not method:
             raise ValueError("Choose a payment type.")
@@ -849,7 +852,7 @@ def register_collections(app, pos, data, user, audit):
             raise ValueError("Enter a positive payment amount within the supported range.")
         return method, amount
 
-    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None, invoice_allocations=None):
+    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None, invoice_allocations=None, waive=False):
         payment_types.validate_tender(con, method)
         account = account_invoices(report or receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
         if not account:
@@ -887,7 +890,9 @@ def register_collections(app, pos, data, user, audit):
             if sum(selected.values()) != applied:
                 return error("Invoice allocations must equal the amount applied. Store credit is available only after all payable invoices are covered.", 409)
         settings = pos.read_settings(con, location=location, register=register)
-        fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO
+        if type(waive) is not bool or waive and method != "credit_card":
+            raise ValueError("Only credit payments can waive the card fee.")
+        fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" and not waive else order_pricing.ZERO
         tax_card_fee = method == "credit_card" and order_pricing.configured_credit_fee_tax(settings)
         fee = financials.cents(order_pricing.credit_card_fee(Decimal(amount) / 100, fee_rate))
         remaining, allocations = applied, []
@@ -946,7 +951,7 @@ def register_collections(app, pos, data, user, audit):
                 with closing(pos.get_db()) as con, con:
                     con.execute("BEGIN")
                     return account_quote(con, customer_id, method, amount, u.location, u.register, check_number,
-                                         invoice_allocations=body.get("invoice_allocations"))
+                                         invoice_allocations=body.get("invoice_allocations"), waive=body.get("waive_credit_card_fee",False))
             return await run_in_threadpool(quote)
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -964,7 +969,7 @@ def register_collections(app, pos, data, user, audit):
             if con.execute("SELECT 1 FROM account_collection_requests WHERE request_key=?", (key,)).fetchone():
                 return error("Collection already recorded.",409)
             quote = account_quote(con,customer_id,method,amount,u.location,u.register,
-                                  invoice_allocations=body.get("invoice_allocations"))
+                                  invoice_allocations=body.get("invoice_allocations"), waive=body.get("waive_credit_card_fee",False))
             if isinstance(quote,JSONResponse):
                 return quote
             if quote["quote_hash"] != body.get("quote_hash"):
@@ -1119,7 +1124,7 @@ def register_collections(app, pos, data, user, audit):
                         return error("Use integrated card processing, or an explicitly permitted completed external payment.",409)
                 report = receivables.Receivables(con, financials.OrderLedger(con))
                 quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number, report=report,
-                                      invoice_allocations=body.get("invoice_allocations"))
+                                      invoice_allocations=body.get("invoice_allocations"), waive=body.get("waive_credit_card_fee",False))
                 if isinstance(quote, JSONResponse):
                     return quote
                 if quote["quote_hash"] != quoted:
@@ -1141,6 +1146,13 @@ def register_collections(app, pos, data, user, audit):
                                               "account:" + sha256(f"{key}:{row['entity_id']}".encode()).hexdigest(),
                                               account_request_key=key, fee=row["fee_cents"], fee_tax=row["fee_tax_cents"], check_number=check_number)
                        for row in quote["allocations"]]
+                if body.get('waive_credit_card_fee'):
+                    audit(con, "invoice_collections", ids[0], "credit_card_fee_waived", None, "1")
+                if body.get("payer"):
+                    payer=body["payer"]
+                    con.execute("""UPDATE payments SET note=? WHERE id IN
+                        (SELECT payment_id FROM invoice_collections WHERE account_request_key=?)""",
+                        ("House-account collection · "+payer,key))
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (ids[0],))
                 result = {k: v for k, v in quote.items() if k != "quote_hash"}
                 if quote["store_credit_cents"]:
@@ -1154,7 +1166,7 @@ def register_collections(app, pos, data, user, audit):
                         customer_id=customer_id,quote=quote,environment=gateway_environment)
                 if gateway_environment == "production":
                     pos.payment_receipts.queue(pos, con, event=f"collection:{ids[0]}", location=u.location,
-                        method=method, cents=quote["total_cents"], reference=f"Account payment #{ids[0]}",
+                        method=method, cents=quote["total_cents"], reference=f"Account payment #{ids[0]}", group_key=key,
                         customer_id=quote["credit_customer"], accounts=report.accounts, allocations=quote["allocations"],
                         credit=quote["store_credit_cents"], fee=quote["fee_cents"], fee_tax=quote["fee_tax_cents"])
             return result

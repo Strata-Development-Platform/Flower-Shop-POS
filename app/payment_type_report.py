@@ -88,9 +88,20 @@ def is_split(label):
 
 def archive_activity(db, ledger, start, end, location, method_names):
     orders = {order["entity_id"]: order for order in ledger.raw_orders}
+    # Keep the original split billing amount stable after later account collections.
+    def house_amount(entry):
+        order = orders[entry["entity_id"]]
+        total = entry["invoice_total"]
+        if order["source"] == "clone" and order["payment_method"] == payment_types.SPLIT:
+            paid = db.execute("""SELECT coalesce(sum(round(amount*100)),0)
+                FROM payments WHERE entity_id=? AND source='clone'""", (entry["entity_id"],)).fetchone()[0]
+            remainder = max(abs(total) - int(paid), 0)
+            return -remainder if total < 0 else remainder
+        return total
+
     for entry in ledger.selection(start, end):
         if entry.get('order_reversal') and entry['house'] and (location is None or entry['selling_location_id']==location):
-            yield (entry['business_date'],entry['increment_id'],payment_types.HOUSE,'House Account credit — order reversal','house_billed',entry['invoice_total'])
+            yield (entry['business_date'],entry['increment_id'],payment_types.HOUSE,'House Account credit — order reversal','house_billed',house_amount(entry))
         if not entry["included"] or entry["kind"] != "Invoice":
             continue
         if location is not None and entry["selling_location_id"] != location:
@@ -104,8 +115,9 @@ def archive_activity(db, ledger, start, end, location, method_names):
         billed = (entry["house_account_due_date"] if entry["source"] == "clone"
                   else entry["house"] or payment_types.identity(label)[0] == payment_types.HOUSE)
         if billed:
-            if not is_split(label) and entry["invoice_total"] > 0:
-                yield (day, reference, payment_types.HOUSE, "House-account charge", "house_billed", entry["invoice_total"])
+            if entry["invoice_total"] > 0 and (not is_split(label) or (
+                    order["source"] == "clone" and raw == payment_types.SPLIT)):
+                yield (day, reference, payment_types.HOUSE, "House-account charge", "house_billed", house_amount(entry))
         elif entry["source"] != "clone" and entry["paid"] and 0 < entry["paid"] <= entry["invoice_total"] and entry["due"] is not None:
             method = None if is_split(label) else label
             yield (day, reference, method, "Archived checkout payment", "received", entry["paid"])

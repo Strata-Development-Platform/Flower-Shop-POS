@@ -4,6 +4,7 @@ from datetime import datetime
 from hashlib import sha256
 from html import escape
 import logging
+import re
 from zoneinfo import ZoneInfo
 
 if __package__:
@@ -73,8 +74,23 @@ def individual(settings, order, payment_id):
                     round(payment["amount"] * 100), (), 0, 0, 0)
 
 
+def grouped_tenders(db, prefix, proposal, customer_id, location, actor):
+    """Resolve amounts from posted records, never from the browser's running total."""
+    if proposal is not None:
+        rows = db.execute("""SELECT method,check_number,round(amount*100) cents
+            FROM proposal_payments WHERE proposal_id=? AND request_id GLOB ? AND source='clone'
+            ORDER BY id""",(proposal['entity_id'],prefix))
+    else:
+        rows = db.execute("""SELECT method,json_extract(response,'$.check_number') check_number,
+            json_extract(response,'$.total_cents') cents FROM account_collection_requests
+            WHERE request_key GLOB ? AND customer_id=? AND location_id=? AND staff_id=? ORDER BY rowid""",
+            (prefix,customer_id,location,actor))
+    return [dict(label=payment_types.label(db,r['method']) + (" #"+r['check_number'] if r['check_number'] else ""),
+                 cents=int(r['cents'])) for r in rows]
+
+
 def queue(pos, db, *, event, location, method, cents, reference, customer_id=None, email=None,
-          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0, tenders=()):
+          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0, tenders=(), group_key=None):
     """Skip ineligible payments. A receipt error must never interrupt a sale."""
     if pos.DEMO_MODE or cents <= 0 or method == payment_types.HOUSE:
         return
@@ -82,6 +98,17 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         return
     db.execute("SAVEPOINT payment_receipt")
     try:
+        group = re.fullmatch(r"(sg_[a-f0-9]{32}_)(add|end)_[a-f0-9]{32}",group_key or "")
+        if group and not credit:
+            if group[2] == "add":
+                return
+            tenders = grouped_tenders(db, group[1]+"*", proposal, customer_id, location, pos.staff.CURRENT.get().id)
+            if not tenders:
+                return
+            cents = sum(row['cents'] for row in tenders)
+            method,fee,fee_tax = "split",0,0
+            if accounts is not None:
+                reference = "Account payment"
         key = "payment-receipt:" + event
         if db.execute("SELECT 1 FROM statement_email_requests WHERE request_key=?", (key,)).fetchone():
             return
@@ -106,9 +133,11 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         relay, _ = statement_email.configuration(pos, settings)
         contact = {"account_key": key, "email": email}
         message, _ = statement_email.customer_message(settings, relay, contact, "payment receipt")
+        if group and tenders:
+            allocations = ()
         method_label = payment_types.label(db, method)
         card = card_display.event_label(db, event)
-        if card:
+        if card and not tenders:
             method_label += " · " + card
         source = document(settings, reference, local_time.timestamp_label(now, settings["time_zone"]),
                           method_label, cents, allocations, credit, fee, fee_tax, tenders)

@@ -1627,6 +1627,8 @@ function issueOrderRefund(order, onRecorded) {
       <label>Payment <select name="payment">${payments.map((row, index) => `<option value="${index}">
         ${esc(row.label)} · ${money(row.remaining_cents / 100)} available${row.kind === "collection" ? " · House account" : ""}
       </option>`).join("")}</select></label>
+      ${order.payment_method==="split" && payments.length>1 && payments.every(p=>p.kind==="checkout" && !p.clover)
+          ? '<button type="button" class="secondary" data-refund-all>Refund all · review each payment</button><p data-refund-step></p>' : ""}
       <label>Refund amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
       <p data-refund-total></p>
       <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
@@ -1647,6 +1649,9 @@ function issueOrderRefund(order, onRecorded) {
   document.body.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), {once:true});
   dialog.querySelector("[data-close-refund]").onclick = () => dialog.close();
+  dialog.addEventListener("cancel",event=>{
+    if(dialog.dataset.posting)event.preventDefault();
+  });
   const form = dialog.querySelector("form");
   if (!form) { dialog.showModal(); return; }
 
@@ -1668,7 +1673,12 @@ function issueOrderRefund(order, onRecorded) {
     const action=form.querySelector('[type="submit"]');
     form.querySelector('[data-full-account-void]').hidden=!(activeStaff.admin && payment.gateway_linked && payment.kind==='collection');
     action.textContent=payment.gateway_linked?"Issue CardPointe refund":"Record refund";
-    action.disabled=false;
+    action.disabled=Boolean(payment.clover);
+    if(payment.clover){
+      dialog.querySelector("[data-refund-guidance]").textContent="Clover refunds require processor review. This screen cannot reverse Clover payments.";
+      dialog.querySelector("[data-refund-confirm]").textContent="Review with the Clover processor.";
+      action.textContent="Clover refund unavailable";
+    }
     dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
       ? `Total to return ${money(total(payment, cents) / 100)}` : "";
   };
@@ -1682,6 +1692,24 @@ function issueOrderRefund(order, onRecorded) {
   selectPayment();
   let lastRequest;
   let fullVoidRequest,fullVoidBusy=false;
+  let allIndex=null;
+  dialog.addEventListener("close",()=>{
+    if(allIndex>0 && allIndex<payments.length)void onRecorded();
+  });
+  const all=form.querySelector("[data-refund-all]");
+  function nextRefund() {
+    fields.payment.value=String(allIndex);
+    fields.payment.disabled=fields.amount.readOnly=true;
+    selectPayment();
+    form.querySelector("[data-refund-step]").textContent=
+      `Refund ${allIndex+1} of ${payments.length}. Confirm this return before continuing. Completed refunds are saved immediately.`;
+  }
+  if(all)all.onclick=()=>{
+    if(lastRequest?.uncertain || form.querySelector('[type="submit"]').disabled)return;
+    allIndex=0;
+    all.hidden=true;
+    nextRefund();
+  };
   form.querySelector('[data-full-account-void]').onclick=async()=>{
     if(fullVoidBusy)return;
     const payment=selected(),feedback=dialog.querySelector('[data-refund-error]');
@@ -1725,12 +1753,21 @@ function issueOrderRefund(order, onRecorded) {
     const button = event.submitter || form.querySelector('[type="submit"]');
     button.disabled = true;
     const fullVoidButton=form.querySelector('[data-full-account-void]');fullVoidButton.disabled=true;
+    dialog.dataset.posting="1";
+    dialog.querySelector("[data-close-refund]").disabled=true;
+    fields.payment.disabled=true;
     try {
       if (fields.admin_password) {
         payload.admin = {username:fields.admin_username.value.trim(), password:fields.admin_password.value};
         fields.admin_password.value = "";
       }
       await jpost(`/api/order/${order.entity_id}/refund`, {...payload, request_key:lastRequest.key});
+      if(allIndex!==null && ++allIndex<payments.length){
+        lastRequest=null;
+        feedback.textContent="Refund recorded.";
+        nextRefund();
+        return;
+      }
       dialog.close();
       toast("Refund recorded.");
       await onRecorded();
@@ -1743,6 +1780,9 @@ function issueOrderRefund(order, onRecorded) {
       if (payload.admin) payload.admin.password = "";
       button.disabled = false;
       fullVoidButton.disabled=false;
+      delete dialog.dataset.posting;
+      dialog.querySelector("[data-close-refund]").disabled=false;
+      fields.payment.disabled=allIndex!==null;
     }
   };
   dialog.showModal();
@@ -2006,8 +2046,17 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
   if ($("#order-split")) $("#order-split").onclick = async () => {
-    try { await SplitPayments.order(eid,{get:jget,post:jpost}); await openOrder(eid,goBack); }
-    catch (error) { toast(error.message,false); }
+    const controls = [$("#order-split"), $("#btn-issue-refund"), $("#correct-payment-type"),
+      $("#record-ticket-payment")].filter(Boolean);
+    for (const button of controls) button.disabled = true;
+    try {
+      await SplitPayments.order(eid, {get:jget, post:jpost});
+      await openOrder(eid, goBack);
+    } catch (error) {
+      toast(error.message, false);
+    } finally {
+      for (const button of controls) button.disabled = false;
+    }
   };
   if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
   if ($("#record-ticket-payment")) $("#record-ticket-payment").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack), true);
