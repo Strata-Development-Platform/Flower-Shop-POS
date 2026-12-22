@@ -49,7 +49,19 @@ class MobileClockTest(unittest.TestCase):
             self.assertIn("noindex", page.headers["x-robots-tag"])
             self.assertIn("no-store", page.headers["cache-control"])
             manifest = self.f.get(self.phone, "/timeclock/manifest.webmanifest")
+            pos = self.f.get(self.phone, "/static/pos.webmanifest")
+            self.assertEqual(pos["id"], "/")
+            self.assertEqual(pos["start_url"], "/pos")
+            self.assertEqual(manifest["id"], "/timeclock")
             self.assertEqual(manifest["start_url"], "/timeclock")
+            # An installed POS covering the entire origin can intercept the
+            # Clock installer and suppress Chrome's own installation prompt.
+            for app, other in ((pos, manifest), (manifest, pos)):
+                self.assertTrue(app["start_url"].startswith(app["scope"]))
+                self.assertFalse(other["start_url"].startswith(app["scope"]))
+            for asset in ("chrome.js", "chrome.css"):
+                self.assertIn("/static/timeclock/" + asset, page.text)
+                self.assertEqual(self.phone.get("/static/timeclock/" + asset).status_code, 200)
             self.assertEqual(manifest["display"], "standalone")
             for icon in manifest["icons"]:
                 self.assertEqual(self.phone.get(icon["src"]).status_code, 200)

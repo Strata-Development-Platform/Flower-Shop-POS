@@ -372,7 +372,10 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .counter-payment h3 { margin:0; }
 .counter-payment label { display:grid; width:100%; gap:.25rem; }
 .counter-payment input,.counter-payment select { width:100%; }
-#p-waive-fee-field span { display:flex; align-items:center; gap:.5rem; }
+#p-waive-fee-field { width:100%; padding:0 .65rem; background:var(--soft); border:1px solid var(--line); border-radius:7px; }
+#p-waive-fee-field label { display:flex; align-items:center; gap:.55rem; min-height:44px; color:var(--fg); font-size:.94rem; font-weight:600; cursor:pointer; }
+#p-waive-fee-field label:has(:disabled) { color:var(--dim); cursor:default; }
+#p-waive-fee-help:not(:empty) { display:block; padding-bottom:.5rem; }
 #p-waive-fee { flex:none; width:1.15rem; height:1.15rem; min-height:0; margin:0; accent-color:var(--acc); }
 .counter-status { display:block; overflow-wrap:anywhere; }
 .counter-status:empty { display:none; }
@@ -709,7 +712,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .timeclock-table { overflow-x: auto; }
 #time-dashboard-content { display: grid; gap: .85rem; }
 #timeclock-dialog { width: min(30rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); }
-#timeclock-dialog:has(#timeclock-actions:not([hidden])) { width:min(76rem, calc(100% - 2rem)); }
+#timeclock-dialog:has(#timeclock-actions:not([hidden])):not(:has(.timeclock-chrome)) { width:min(76rem, calc(100% - 2rem)); }
 #timeclock-dialog::backdrop { background: rgba(17, 31, 24, .45); }
 .backup-choice { display:flex; gap:.65rem; align-items:baseline; padding:.35rem 0; }
 .backup-choice small { display:block; color:var(--dim); }

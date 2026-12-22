@@ -84,7 +84,15 @@ class WireAutomationTest(unittest.TestCase):
                     fields = {"payment_method": method}
                     if amount:
                         fields["payment"] = {"method": method, "amount": amount}
-                    eid = self.checkout(**fields)["entity_id"]
+                    if method == "credit_card" and amount is None:
+                        # Checkout now rejects blank card amounts. Recreate an older
+                        # unpaid credit ticket so the manual-send guard still gets tested.
+                        eid = self.checkout()["entity_id"]
+                        with closing(self.main.get_rw()) as db, db:
+                            db.execute("""UPDATE orders SET payment_method='credit_card',
+                                payment_method_print='Credit' WHERE entity_id=?""", (eid,))
+                    else:
+                        eid = self.checkout(**fields)["entity_id"]
                     preview = self.fixture.action(eid, "/review")
                     with patch.object(fsn, "call_fsn") as vendor:
                         error = self.fixture.action(eid, "/send", {"digest": preview["digest"]}, 409)

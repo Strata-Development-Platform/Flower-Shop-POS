@@ -104,7 +104,8 @@ In **Take Order**, Cash, Check, integrated credit, **Credit (Offline / Terminal)
 
 - For cash, enter the amount to apply to the order in **Payment amount**. Enter any larger amount handed over in **Cash received** to calculate change.
 - For checks, enter the optional check number. Leading zeros are preserved.
-- For credit, enter the amount before any fee. Integrated cards still require processor approval. For an external terminal, run the displayed total on the terminal and confirm the approved amount in the POS. This records the payment without charging the card again.
+- For credit, enter the amount before any fee. To waive the fee for this order, select **Do not charge credit card fee** below **Payment type**. This works for both integrated credit and **Credit (Offline / Terminal)**. The POS removes the fee and its tax, keeps tax on the sale, and leaves the shop's settings unchanged. If the location has no fee, the checkbox is disabled.
+- Integrated cards still require processor approval. For an external terminal, run the displayed total on the terminal and confirm the approved amount in the POS. This records the payment without charging the card again.
 
 To check earlier tickets, open **Orders → Find orders and filters → More filters**. Under **Payment review**, choose **No payment recorded** and select **Apply filters**. These tickets have a payment type and no receipt on file. Some may be intentionally unpaid. Verify the full balance against the original terminal receipt or shop records before using **Record payment / Mark paid**. Select the original payment type, using **Credit (Offline / Terminal)** for a card already charged, and enter the receipt reference in the reason. This records the balance at today’s register and may send an automatic receipt. Leave partial, uncertain or date-sensitive payments for accounting review.
 
