@@ -2492,7 +2492,7 @@ function intakeAddressInputs(prefix, party) {
 }
 // Never store payment amounts, card/check details, authorization or approval tokens.
 const intakeDraftFields = ["f-request","f-fulfillment","f-ddate","f-pickup-time","f-fsn","f-suffix",
-  "intake-designer","f-sender","f-sender-phone","f-sender-attention","f-sender-email",
+  "intake-designer","intake-employee","f-sender","f-sender-phone","f-sender-attention","f-sender-email",
   "f-phone-home","f-phone-cell","f-recipient","f-recipient-phone","f-recipient-email",
   "f-address-type","f-occasion","f-instructions","f-card","f-ack","f-delivery","f-wireoutfee",
   "f-tip","f-tax-exempt-id","f-order-discount","f-order-discount-mode","write-off-category","write-off-reason",
@@ -2594,13 +2594,31 @@ async function renderDraftOrders() {
   };
 }
 
+async function orderTakerOptions() {
+  // This is order attribution, not a preference shared with other tickets or terminals.
+  const current = activeStaff.staff_id;
+  const self = `<option value="${current}" selected>${esc(activeStaff.name)}</option>`;
+  try {
+    const {employees} = await jget("/api/order-taker", globalThis.AbortSignal?.timeout?.(4000));
+    return self + employees.filter(({id}) => id !== current).map(({id, name}) =>
+      `<option value="${id}">${esc(name)}</option>`).join("");
+  } catch {
+    return self;
+  }
+}
+
+function orderTakerFields() {
+  const id = Number($("#intake-employee")?.value);
+  return Number.isSafeInteger(id) && id > 0 && id !== activeStaff.staff_id ? {employee_id: id} : {};
+}
+
 async function renderNewOrder() {
   await terminalPrint.refresh();
   if (state.tab !== "new") return;
   const [settings, designers, takers, types, wireServices] = await Promise.all([
     jget("/api/settings?view=location").catch(() => []),
     jget("/api/order-designers"),
-    activeStaff.admin ? jget("/api/order-taker") : null,
+    orderTakerOptions(),
     jget("/api/payment-types"),
     jget("/api/wire-out/providers").catch(() => ({rows: []})),
   ]);
@@ -2633,10 +2651,7 @@ async function renderNewOrder() {
         <label id="intake-date"><span id="intake-date-label">Fulfillment date</span><input id="f-ddate" type="date" value="${esc(businessDay(appTimeZone(activeStaff?.location)))}" required></label>
         <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
         <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
-        ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
-          <option value="" disabled ${takers.selected_id ? "" : "selected"}>Choose employee</option>${takers.employees.map(({id, name}) =>
-            `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
-          <p class="sub" id="intake-employee-status" role="status">${takers.selected_id ? "" : "Choose the employee taking this order."}</p>` : ""}
+        <label>Order taken by <select id="intake-employee" autocomplete="off">${takers}</select></label>
       </div>
       <details><summary>Order reference options</summary>
         <label>Reference suffix <select id="f-suffix"><option value="">None</option><option>PU</option><option>HA</option><option>FSN-Web</option><option>FSN-In</option><option>Wire Out</option><option>Wire Out-HA</option><option>Web-HA</option><option>PU-HA</option></select></label>
@@ -2800,27 +2815,6 @@ async function renderNewOrder() {
     </div>`;
   $("#f-delivery").value = shopSettings.delivery_default || "";
   $("#f-wireoutfee").value = "";
-  const employee = $("#intake-employee");
-  if (employee) {
-    let selected = employee.value;
-    const status = $("#intake-employee-status");
-    employee.onchange = async () => {
-      employee.disabled = true;
-      setOrderSaveDisabled(true);
-      status.textContent = "Saving employee selection…";
-      try {
-        const saved = await jpost("/api/order-taker", {employee_id: Number(employee.value)}, "PUT");
-        employee.value = selected = String(saved.selected_id);
-        status.textContent = "";
-      } catch (error) {
-        employee.value = selected;
-        status.textContent = error.message;
-      } finally {
-        employee.disabled = false;
-        if (employee.isConnected) setOrderSaveDisabled(!orderQuote || savingOrder);
-      }
-    };
-  }
   $("#jump-to-payment").onclick = () => {
     $("#p-method").focus();
   };
@@ -3146,7 +3140,9 @@ async function renderNewOrder() {
   if(restored){
     const {fields,items,tax_exempt,tax_edited,ack_edited,delivery_fee_override}=restored.payload;
     for(const [id,value] of Object.entries(fields)){
-      const input=$("#"+id);if(input)input.value=value;
+      const input=$("#"+id);
+      if (id === "intake-employee" && ![...input.options].some(option => option.value === value)) continue;
+      if(input)input.value=value;
     }
     syncFulfillment();
     // Sync resets non-local charges; restore draft prices after the UI updates.
@@ -3900,13 +3896,11 @@ function setOrderSaveDisabled(disabled) {
   syncWireOutReadiness();
   wireOutIntake?.refresh();
   const missingFields = highlightCheckoutRequirements();
-  const employee = $("#intake-employee");
   const pickupIncomplete = $("#f-fulfillment").value === "Pickup" &&
     (!$("#f-ddate").validity.valid || !$("#f-pickup-time").validity.valid);
   let message = "";
   if (!savingOrder) {
-    if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
-    else if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
+    if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
     else if (requiresPaymentAmount($("#p-method").value) &&
@@ -3928,7 +3922,7 @@ function setOrderSaveDisabled(disabled) {
   const blocker = $("#checkout-blocker");
   if (blocker.textContent !== message) blocker.textContent = message;
   blocker.hidden = !message;
-  const blocked = disabled || Boolean(message) || Boolean(employee?.disabled);
+  const blocked = disabled || Boolean(message);
   $("#save-order").disabled = blocked;
   $("#save-email-receipt").disabled = blocked;
   const printReceipt = $("#save-print-receipt");
@@ -4127,7 +4121,6 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
   const taken = mode === "Taken";
   const pickup = mode === "Pickup";
   const needsRecipient = !taken;
-  const employee = $("#intake-employee");
   const recipient = needsRecipient ? $("#f-recipient").value.trim() : "";
   const wireDraft = mode === "Wire Out" && wireOutIntake?.hasProvider() ? wireOutIntake.value() : null;
   const address = needsRecipient
@@ -4151,7 +4144,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     customer_match_review: cust ? null : senderMatchController()?.token() || null,
     customer_name: sender.name,
     customer_email: $("#f-sender-email").value.trim() || null,
-    ...(employee ? {employee_id: Number(employee.value)} : {}),
+    ...orderTakerFields(),
     order_type: `${$("#f-request").value} / ${mode}`,
     delivery_date: $("#f-ddate").value || null,
     ...(pickup ? {pickup_time: $("#f-pickup-time").value} : {}),

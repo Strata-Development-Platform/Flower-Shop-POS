@@ -457,7 +457,7 @@ ROUTES = {
     "deliveries_day": "dispatch", "deliveries_month": "dispatch",
     "report_mileage": "reports",
     "timeclock_request": "authenticated", "payroll": "authenticated", "payment_type_choices": "authenticated",
-    "delivery_charge_lookup": "sell", "shortcuts_all": "sell", "order_designer_choices": "sell",
+    "delivery_charge_lookup": "sell", "shortcuts_all": "sell", "order_designer_choices": "sell", "order_taker": "sell",
     "standing_orders_list": "standing", "standing_orders_create": "standing",
     "standing_orders_update": "standing", "standing_orders_delete": "standing",
     "standing_orders_due": "standing", "standing_orders_generate": "standing",

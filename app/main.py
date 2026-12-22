@@ -3279,8 +3279,6 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             return JSONResponse({"error": "Write-off orders use staff Take Order and do not issue payment receipts."}, 400)
     if type(body.get('delivery_fee_override', False)) is not bool:
         return JSONResponse({'error':'Choose whether to override the delivery fee.'},400)
-    if "employee_id" in body and not user.admin:
-        return JSONResponse({"error": "Only administrators can assign another order taker."}, 403)
     items = body.get("items")
     if not isinstance(items, list):
         return JSONResponse({"error": "Order items must be a list."}, 400)
@@ -3402,9 +3400,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     raise ValueError("Choose Wire Out as the fulfillment method.")
                 draft = wire_out.options(get_db, body["wire_out"], body.get("shipping_address"))
             body["designer"] = order_designers.checkout_name(con, body)
-            employee = user.name
-            if "employee_id" in body:
-                employee = order_intake.selected_taker(order_intake.taker_choices(con, user), body["employee_id"])["name"]
+            employee = order_intake.taker_name(con, user, body.get("employee_id"))
         except ValueError as exc:
             return wire_out.validation_error(exc)
         if route and route["charge"] is not None and not body.get("delivery_fee_override"):
@@ -3837,7 +3833,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
             "category": category, "reason": reason, "order_value_cents": financials.cents(priced.total),
             "pre_tax_value_cents": financials.cents(priced.total - priced.tax),
             "tax_estimate_cents": financials.cents(priced.tax), "location_id": user.location, "staff_id": user.id}))
-    if employee and "employee_id" in body:
+    if employee and body.get("employee_id") not in (None, ""):
         audit(con, "orders", eid, "employee", None, employee)
     if due_date:
         audit(con, "orders", eid, "house_account_due_date", None, due_date)
@@ -6469,27 +6465,15 @@ async def order_designer_choices(request: Request):
         return order_designers.list_choices(con)
 
 
-@app.api_route("/api/order-taker", methods=["GET", "PUT"])
+@app.get("/api/order-taker")
 async def order_taker(request: Request):
     if denied := await guard(request):
         return denied
     user = staff.CURRENT.get()
     if user.location is None:
         return JSONResponse({"error": "Select a selling location."}, 400)
-    if request.method == "GET":
-        with closing(get_db()) as con:
-            return order_intake.taker_choices(con, user)
-    body = await json_object(request, 2048)
-    employee_id = body.get("employee_id")
-    try:
-        with closing(get_rw()) as con, con:
-            con.execute("BEGIN IMMEDIATE")
-            previous = order_intake.save_taker(con, user, employee_id)
-            if previous != employee_id:
-                audit(con, "order_taker_preferences", f"{user.id}:{user.location}", "employee", previous, employee_id)
-            return {"selected_id": employee_id}
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_db()) as con:
+        return order_intake.taker_choices(con, user)
 
 
 @app.get("/api/settings/terminal-printers")

@@ -398,8 +398,6 @@ function checkoutRequirements() {
     result.push(...wireOutIntake.missingFields());
   }
   add("p-method", "Payment type", !$("#p-method").value);
-  const employee = $("#intake-employee");
-  if (employee) add("intake-employee", "Order-taking employee", !employee.value && !employee.disabled);
   return result.filter(item => item.element);
 }
 

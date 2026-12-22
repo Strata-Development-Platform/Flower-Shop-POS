@@ -2255,36 +2255,50 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(detail["sympathy_acknowledgment"],
                          "Sender Name\n8 Shop Road\nOrangeburg, SC 29115\n803-555-0123")
 
-    def test_admin_order_taker_persists_and_pickup_prints_the_schedule(self):
+    def test_take_order_defaults_to_session_and_allows_any_active_staff_without_changing_permissions(self):
         counter, employee, _ = self.add_staff("pickup-counter", [(1, "sales")])
-        _, other_employee, _ = self.add_staff("second-counter", [(1, "sales")])
-        _, other_branch_employee, _ = self.add_staff("west-counter", [(self.branch, "sales")])
-        admin, _, _ = self.add_staff("other-admin", [(1, "sales")], company="admin")
+        designer, other, _ = self.add_staff("west-designer", [(self.branch, "designer")])
         route = "/api/order-taker"
-        choices = self.get(self.owner, route)
-        self.assertIsNone(choices["selected_id"])
-        self.assertIn(employee, {item["id"] for item in choices["employees"]})
-        self.assertNotIn(other_branch_employee, {item["id"] for item in choices["employees"]})
-        self.get(counter, route, 403)
-        self.assertEqual(counter.put(route, json={"employee_id": employee}).status_code, 403)
-        self.assertEqual(self.owner.put(route, json={"employee_id": other_branch_employee}).status_code, 400)
-        self.assertEqual(self.owner.put(route, json={"employee_id": employee}).json(), {"selected_id": employee})
-        another_terminal = self.client()
-        another_terminal.post("/login", data={"username": "admin", "password": "owner password long"})
-        self.assertEqual(self.get(another_terminal, route)["selected_id"], employee)
-        self.assertIsNone(self.get(admin, route)["selected_id"])
+        owner = self.get(self.owner, "/api/staff/session")
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("INSERT INTO order_taker_preferences VALUES (?,?,?)", (owner["staff_id"], 1, employee))
+        self.assertEqual(self.get(self.owner, route)["selected_id"], owner["staff_id"])
+        choices = self.get(counter, route)
+        self.assertEqual(choices["selected_id"], employee)
+        self.assertIn({"id": other, "name": "west-designer"}, choices["employees"])
+        self.assertTrue(all(set(row) == {"id", "name"} for row in choices["employees"]))
+        self.get(designer, route, 403)
+        sale = {"payment_method": "cash", "payment": {"method": "cash", "amount": "10"},
+                "items": [{"name": "Flowers", "price": "25"}], "order_type": "Walk-In / Taken"}
+        self.post(designer, "/api/orders", {**sale, "employee_id": owner["staff_id"]}, 403)
+        ticket = self.post(counter, "/api/orders", {**sale, "employee_id": other})["entity_id"]
+        detail = self.get(self.owner, f"/api/order/{ticket}")
+        self.assertEqual(detail["employee"], "west-designer")
+        self.assertEqual(detail["selling_location_id"], 1)
+        self.assertTrue(any(x["field"] == "employee" and x["actor"] == f"staff:{employee}:pickup-counter"
+                            for x in detail["audit"]))
+        self.assertEqual(self.get(counter, route)["selected_id"], employee)
+        self.get(counter, "/api/admin/staff", 403)
+        for fields in ({}, {"employee_id": None}, {"employee_id": ""}):
+            eid = self.post(counter, "/api/orders", {**sale, **fields})["entity_id"]
+            self.assertEqual(self.get(counter, f"/api/order/{eid}")["employee"], "pickup-counter")
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE staff_accounts SET active=0 WHERE id=?", (other,))
+        self.assertNotIn(other, [x["id"] for x in self.get(counter, route)["employees"]])
+        for invalid in (other, True, -1, 2**64, "invalid"):
+            self.post(counter, "/api/orders", {**sale, "employee_id": invalid}, 400)
 
+    def test_order_taker_is_recorded_per_ticket_and_pickup_prints_the_schedule(self):
+        _, employee, _ = self.add_staff("pickup-counter", [(1, "sales")])
         payload = {"payment_method": "cash", "items": [{"name": "Pickup bouquet", "price": "25"}], "order_type": "Phone / Pickup",
                    "channel_suffix": "PU", "employee_id": employee, "delivery_date": "2026-11-16",
                    "new_customer": {"name": "Pickup buyer"}, "recipient_name": "Hidden Recipient",
                    "recipient_text": "Hidden Recipient", "recipient_lines": ["Hidden Recipient"],
                    "recipient_email": "hidden@example.test", "shipping_address": "Hidden Lane",
                    "shipping_information": "House", "delivery_instructions": "Knock at the side door."}
-        self.post(counter, "/api/orders", {**payload, "pickup_time": "15:30"}, 403)
-        self.post(self.owner, "/api/orders", {**payload, "employee_id": None, "pickup_time": "15:30"}, 400)
         self.post(self.owner, "/api/orders", payload, 400)
         self.post(self.owner, "/api/orders", {**payload, "pickup_time": "24:15"}, 400)
-        eid = self.post(another_terminal, "/api/orders", {**payload, "pickup_time": "15:30"})["entity_id"]
+        eid = self.post(self.owner, "/api/orders", {**payload, "pickup_time": "15:30"})["entity_id"]
         detail = self.get(self.owner, f"/api/order/{eid}")
         self.assertEqual(detail["employee"], "pickup-counter")
         self.assertEqual(detail["pickup_schedule"], "2026-11-16 · 3:30 PM")
@@ -2315,9 +2329,8 @@ class LocationTest(unittest.TestCase):
             self.assertIn("Hidden Recipient", printed.text)
             self.assertIn("Hidden Lane", printed.text)
             self.assertNotIn("Delivery signature", printed.text)
-        self.assertEqual(self.get(self.owner, route)["selected_id"], employee)
-        self.assertEqual(another_terminal.put(route, json={"employee_id": other_employee}).status_code, 200)
-        self.assertEqual(self.get(self.owner, route)["selected_id"], other_employee)
+        self.assertEqual(self.get(self.owner, "/api/order-taker")["selected_id"],
+                         self.get(self.owner, "/api/staff/session")["staff_id"])
         self.assertEqual(self.get(self.owner, f"/api/order/{eid}")["employee"], "pickup-counter")
 
         with sqlite3.connect(self.main.DB) as db:
@@ -2935,7 +2948,7 @@ class LocationTest(unittest.TestCase):
     def test_intake_draft_is_scoped_and_completed_only_once(self):
         key="a"*32
         path="/api/order-drafts/"+key
-        payload=dict(fields={"f-sender":"Draft Buyer","f-card":"Thank you","f-fulfillment":"Pickup"},
+        payload=dict(fields={"f-sender":"Draft Buyer","f-card":"Thank you","f-fulfillment":"Pickup","intake-employee":"1"},
             items=[{"name":"Roses","qty":1,"price":"30"}],customer_id=None,tax_exempt=False,
             tax_edited=False,ack_edited=False,delivery_fee_override=False)
         self.post(self.owner,"/api/staff/register",{"register_id":1})
