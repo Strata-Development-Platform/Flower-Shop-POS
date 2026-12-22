@@ -41,7 +41,9 @@ def install(pos):
     async def staff_session_info(request: Request):
         if denied := await pos.guard(request):
             return denied
-        u = user()
+        return await run_in_threadpool(session_info, user())
+
+    def session_info(u):
         with closing(pos.get_db()) as con:
             locations = [{**loc, "can_transfer": u.allows("approvals", loc["id"]), "time_zone": staff.location_time_zone(con, loc["id"])}
                          for loc in staff.available_locations(con, u.id, u.company_role)]

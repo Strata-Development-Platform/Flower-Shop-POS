@@ -109,8 +109,20 @@ function bindDisplaySettings(saved) {
   };
 }
 
+async function readStaffSession() {
+  try {
+    return await jget("/api/staff/session");
+  } catch (error) {
+    // Retry this read once on a transient server failure. Never retry a login,
+    // a permission failure, or any operation that modifies shop data.
+    if (![500, 502, 503, 504].includes(error.status)) throw error;
+    await new Promise(resolve => setTimeout(resolve, 350));
+    return jget("/api/staff/session");
+  }
+}
+
 async function startStaffWorkspace() {
-  activeStaff = await jget("/api/staff/session");
+  activeStaff = await readStaffSession();
   bindDisplaySettings(activeStaff.display);
   if (globalThis.POSPaymentRequests) await POSPaymentRequests.start();
   const select = $("#active-location");
