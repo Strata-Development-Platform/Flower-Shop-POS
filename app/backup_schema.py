@@ -5,6 +5,7 @@ if __package__:
     from .customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from .card_display import IMPORTED_SCHEMA as IMPORTED_ORDER_CARDS_SCHEMA
     from .card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
     from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
@@ -23,6 +24,7 @@ else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from card_display import IMPORTED_SCHEMA as IMPORTED_ORDER_CARDS_SCHEMA
     from card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
     from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
@@ -43,6 +45,9 @@ OPTIONAL = {
     "order_intake_drafts": order_drafts.SCHEMA,
     'cardpointe_test_accounts': cardpointe_test_accounts.SCHEMA,
     'cardpointe_test_account_orders': cardpointe_test_accounts.ORDER_SCHEMA,
+    "storefront_sources": storefront.storefront_marketing.SOURCES,
+    "storefront_reviews": storefront.storefront_marketing.REVIEWS,
+    "storefront_review_optouts": storefront.storefront_marketing.OPTOUTS,
     "storefront_inquiries": storefront.storefront_visitors.INQUIRIES,
     "storefront_history": storefront.storefront_visitors.HISTORY,
     "storefront": storefront.STATE_SCHEMA,
@@ -63,6 +68,7 @@ OPTIONAL = {
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
     "gateway_card_display": GATEWAY_CARD_DISPLAY_SCHEMA,
     "clover_card_display": CLOVER_CARD_DISPLAY_SCHEMA,
+    "imported_order_cards": IMPORTED_ORDER_CARDS_SCHEMA,
     "stripe_test_terminal_intents": STRIPE_TEST_TERMINAL_INTENTS_SCHEMA,
     "stripe_test_terminal_cancellations": STRIPE_TEST_TERMINAL_CANCELLATIONS_SCHEMA,
     "stripe_test_reader_actions": STRIPE_TEST_READER_ACTIONS_SCHEMA,
@@ -146,6 +152,7 @@ if __package__:
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
     from .payroll import SCHEMA as PAYROLL_SCHEMA
+    from .timeclock import PUNCH_LOCATION_SCHEMA
     from .wire_out import SCHEMA as WIRE_OUT_SCHEMA
 else:
     from late_fees import SCHEMA as LATE_FEE_SCHEMA
@@ -156,12 +163,14 @@ else:
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
+    from timeclock import PUNCH_LOCATION_SCHEMA
     from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
 OPTIONAL.update(DISPATCH_SCHEMA)
 OPTIONAL.update(FSN_REFERENCE_SCHEMA)
 OPTIONAL.update(ORDER_REMOVAL_SCHEMA)
 OPTIONAL.update(PAYROLL_SCHEMA)
+OPTIONAL["time_punch_locations"] = PUNCH_LOCATION_SCHEMA
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA
 OPTIONAL["delivery_log_paper"] = PAPER_SCHEMA

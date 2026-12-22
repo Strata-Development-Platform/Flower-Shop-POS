@@ -47,6 +47,7 @@ def install(pos):
                          for loc in staff.available_locations(con, u.id, u.company_role)]
             time_zone = staff.location_time_zone(con, u.location)
             display = staff.display_preferences(con, u.id)
+            alerts = pos.order_notifications.client_options(pos, con)
             email = con.execute("SELECT email FROM staff_accounts WHERE id=?", (u.id,)).fetchone()[0]
             registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
@@ -55,7 +56,7 @@ def install(pos):
         return {"staff_id": u.id, "name": u.name, "email": email,
                 "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
-                "display": display, "time_zone": time_zone, "order_sounds": pos.order_notifications.ALERT_SOUNDS}
+                "display": display, "time_zone": time_zone, **alerts}
 
     @app.post("/api/staff/display")
     async def save_display_preferences(request: Request):
@@ -197,6 +198,8 @@ def install(pos):
             target = body.get("id")
             if target is not None and type(target) is not int:
                 raise ValueError("Choose a staff account.")
+            if getattr(pos, "LIVE_DEMO", False) and target in pos.demo.RESERVED_IDS:
+                return error("The public demo logins are reserved. Create a practice user instead.", 403)
             company = body.get("company_role")
             if company not in (None, "admin", "bookkeeper"):
                 raise ValueError("Choose a supported company role.")
@@ -348,6 +351,9 @@ def install(pos):
                 raise ValueError("Choose a location and its active status.")
             if target == 1 and not active:
                 raise ValueError("The original shop must stay active.")
+            if getattr(pos, "LIVE_DEMO", False) and (
+                    target == 2 and not active or target == 1 and body.get("storefront_selectable") is False):
+                raise ValueError("Keep the sample storefront and Timeclock locations available.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
                 if target is None:
@@ -396,6 +402,8 @@ def install(pos):
             name, settings, target = body.get("name"), body.get("settings"), body.get("id")
             location = user().location
             active = body.get("active", True)
+            if getattr(pos, "LIVE_DEMO", False) and target in (1, 2) and not active:
+                return error("The sample registers must stay active.", 403)
             if (location is None or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100
                     or not isinstance(settings, dict) or settings.keys() - receipt_printing.SETTINGS.keys()
                     or any(not isinstance(value, str) or len(value) > 200 for value in settings.values())

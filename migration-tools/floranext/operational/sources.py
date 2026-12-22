@@ -17,7 +17,7 @@ import json
 import re
 from pathlib import Path
 
-from .core import OpError, canonical_day, canonical_ts, money_minor, require, text
+from .core import OpError, canonical_day, canonical_ts, card_display, money_minor, require, text
 
 ROLES = {
     "remainders": ("invoice-remaining.csv", "invoice-balances.csv"),
@@ -329,6 +329,8 @@ def order_records(bundle, cfg, sale_index):
             if grid.get(key) and not record.get(key):
                 record[key] = text(grid[key])
         _captured_fields(record, detail or {})
+        if detail or _CARD_LABEL.search(record.get("payment_method") or ""):
+            _order_card(record, detail or {})
         yield record
 
 
@@ -395,6 +397,39 @@ def _grid_order(grid, eid, increment, base, suffix, cfg):
         "addresses": [],
         **totals,
     }
+
+
+_CARD_LABEL = re.compile(r"(?:credit card number|card type|expiration date)\s*:", re.I)
+
+
+def _order_card(record, detail):
+    """Use only explicit order-level fields. Never join different card blocks."""
+    blocks = [detail.items()]
+    nested = detail.get("credit_card")
+    if isinstance(nested, dict):
+        blocks.append(nested.items())
+    for table in detail.get("tables") or []:
+        headers = [str(h).casefold().strip() for h in (table.get("headers") or [])]
+        if not headers or headers in (["label", "value"], ["credit card"]):
+            blocks.append([row for row in table.get("rows") or [] if isinstance(row, list) and len(row) == 2])
+    # Some captures flatten a whole card section into a printable label.
+    for key in ("payment_method_print", "payment_method"):
+        method = record.get(key) or ""
+        if _CARD_LABEL.search(method):
+            record[key] = "Credit Card" if key == "payment_method_print" else "credit_card"
+            blocks.append([line.split(":", 1) for line in method.splitlines() if ":" in line])
+    cards = set()
+    parser = card_display().floranext
+    for block in blocks:
+        card, review = parser(block)
+        if review:
+            record["card_review"] = True
+        if card:
+            cards.add(card)
+    if len(cards) == 1:
+        record["imported_card"] = cards.pop()
+    elif cards:
+        record["card_review"] = True
 
 
 def _match_sale(record, candidates):

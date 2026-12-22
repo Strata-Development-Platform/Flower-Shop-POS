@@ -3,11 +3,12 @@ from datetime import date
 from functools import cache
 from html import escape
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 from posixpath import relpath
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from jinja2 import Environment
 
@@ -120,18 +121,44 @@ def page_intro(copy, media, *, bloom, actions=""):
     return f'<div class="page-intro">{copy}{buttons}</div>{media}'
 
 
+PHOTO_TAG = re.compile(
+    r"""<img\b[^<>]*?\bsrc=["'](?:\.\.?/|/)*assets/([a-f0-9]{32}\.(?:jpg|png|webp))(?:\?width=(?:320|640))?["'][^<>]*>""", re.I)
+
+
+def size_photos(html, db, data):
+    """Cover theme templates as well as core images, without exposing unpublished filenames."""
+    names = set(PHOTO_TAG.findall(html))
+    if not names:
+        return html
+    sizes = {name: (w, h) for name, w, h in db.execute(
+        "SELECT name,width,height FROM storefront_image_sizes WHERE width>0 AND height>0") if name in names}
+
+    def resize(match):
+        tag, name = match[0], match[1]
+        extra = ""
+        if name in sizes and not re.search(r"\s(?:width|height)=", tag, re.I):
+            w, h = sizes[name]
+            extra += f' width="{w}" height="{h}"'
+        if not re.search(r"\s(?:loading|fetchpriority)=", tag, re.I) and name != data["shop"].get("logo"):
+            extra += ' loading="lazy"'
+        return tag[:-1].rstrip("/") + extra + ">"
+    return PHOTO_TAG.sub(resize, html)
+
+
 def image(path, item, *, lazy=True, card=False):
     name = item.get("photo", "")
     if not ASSET.fullmatch(name):
         return ""
-    loading = ' loading="lazy"' if lazy else ""
+    loading = ' loading="lazy"' if lazy else ' loading="eager"'
+    if not lazy and (path == "/" or path.startswith("/products/")):
+        loading += ' fetchpriority="high"'
     url = esc(relative(path, "/assets/" + name))
     responsive = ""
     if card:
         candidates = ", ".join(f"{url}?width={width} {width}w" for width in CARD_WIDTHS)
         responsive = (f' width="320" height="320" srcset="{candidates}" '
                       'sizes="(max-width: 600px) 95vw, (max-width: 900px) 48vw, 320px"')
-    return f'<img src="{url}"{responsive} alt="{esc(item.get("photo_alt") or item.get("title"))}"{loading} decoding="async">'
+    return f'<img src="{url}"{responsive} alt="{esc(item.get("photo_alt") or item.get("title") or item.get("caption") or item.get("name"))}"{loading} decoding="async">'
 
 
 def gallery(path, page):
@@ -172,6 +199,68 @@ def store_map(row, anchor="store-map"):
             f'src="https://www.google.com/maps?q={query}&amp;z={esc(zoom)}&amp;output=embed"></iframe>'
             f'<a class="button" href="{esc(directions)}">'
             f'Get directions to {esc(row["city"])}</a></section>')
+
+
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def weekly_hours(text):
+    """Only encode explicit, unambiguous storefront hours. Never infer from free text."""
+    rows = []
+    seen = set()
+    for line in text.splitlines():
+        match = re.fullmatch(r"(Mo|Tu|We|Th|Fr|Sa|Su) ([01]\d:[0-5]\d|2[0-3]:[0-5]\d)-([01]\d:[0-5]\d|2[0-3]:[0-5]\d)", line.strip())
+        if not match or match[1] in seen or match[2] >= match[3]:
+            raise ValueError("Enter one opening interval per day, such as Mo 09:00-17:00.")
+        seen.add(match[1])
+        rows.append({"@type": "OpeningHoursSpecification",
+                     "dayOfWeek": next(day for day in DAYS if day.startswith(match[1])),
+                     "opens": match[2], "closes": match[3]})
+    return rows
+
+
+def related_links(data, path, item):
+    if not item.get("local_links"):
+        return ""
+    allowed = routes(data).keys() - PRIVATE_PAGES - {path}
+    links = []
+    for line in item["local_links"].splitlines():
+        label, _, url = line.partition("|")
+        if url.strip() in allowed and label.strip():
+            links.append(link(path, url.strip(), label.strip()))
+    return '<nav class="local-links" aria-label="Local services">' + "".join(links) + '</nav>' if links else ""
+
+
+def local_home(data, path):
+    shop = data["shop"]
+    if not shop.get("local_intro"):
+        return ""
+    towns = {a["slug"]: a for a in data["areas"]}
+    cards = []
+    for place in data["locations"]:
+        town = towns.get(place.get("delivery_slug"))
+        if not town:
+            continue
+        cards.append('<article>' + image(path, place) + '<div><h3>' + esc(place["city"] or place["name"]) +
+                     '</h3><p>' + esc(place["address"]) + '</p>' +
+                     link(path, url_for("areas", town), "Order for delivery") +
+                     link(path, url_for("locations", place), "Hours and directions") + '</div></article>')
+    return ('<section class="local-home"><h2>' + esc(shop["local_intro"]) + '</h2>' +
+            '<div class="local-places">' + "".join(cards) + '</div>' + related_links(data, path, shop) + '</section>')
+
+
+def town_details(data, path, item):
+    parts = []
+    for place in data["locations"]:
+        if place.get("delivery_slug") == item["slug"]:
+            parts.append('<div class="local-branch">' + image(path, place) + '<div><h2>' + esc(place["name"]) +
+                         '</h2>' + paragraphs(place["description"]) + phone(place["phone"] or data["shop"]["phone"]) +
+                         link(path, url_for("locations", place), "Visit the shop") + '</div></div>')
+    for line in item.get("questions", "").splitlines():
+        question, _, answer = line.partition("|")
+        parts.append('<details class="local-question"><summary>' + esc(question.strip()) +
+                     '</summary>' + paragraphs(answer.strip()) + '</details>')
+    return "".join(parts) + related_links(data, path, item)
 
 
 def town_maps(data, area):
@@ -285,15 +374,101 @@ def visitor_form(path, action, preview):
             '<p role="status"></p><div data-history></div></section>')
 
 
+PAGE_SIZE = 48
+
+
+def listing_page(data, section, item, query):
+    """Match across the entire publication in saved order, then take a page."""
+    try:
+        params = dict(parse_qsl(query, max_num_fields=64))
+    except ValueError:
+        return None
+    number = params.get("page", "1")
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", number):
+        return None
+    page = int(number)
+    filters = {key: params[key].strip()[:200] for key in ("q", "group", "min", "max", "available")
+               if params.get(key, "").strip()}
+    terms = filters.get("q", "").casefold().split()
+    def money(key, default):
+        if key not in filters:
+            return default
+        raw = filters[key]
+        if not re.fullmatch(r"[0-9]{1,8}(?:[.][0-9]{1,2})?", raw):
+            raise ValueError
+        whole, _, fraction = raw.partition(".")
+        return 100 * int(whole) + int(fraction.ljust(2, "0"))
+    try:
+        low, high = money("min", 0), money("max", 100_000_000)
+    except ValueError:
+        return None
+    membership = category_memberships(data["collections"])
+    groups = {category_key(item)} if section == "collections" else set()
+    if "group" in filters:
+        groups.add(filters["group"])
+    matches = []
+    for row in data["products"]:
+        if groups and not groups.issubset(membership(row)):
+            continue
+        if "available" in filters and row["availability"] == "sold-out":
+            continue
+        if terms:
+            words = search_words(row).casefold()
+            if not all(term in words for term in terms):
+                continue
+        if ("min" in filters or "max" in filters) and not any(
+                low <= cents <= high for _, _, cents in price_choices(row)):
+            continue
+        matches.append(row)
+    start = (page - 1) * PAGE_SIZE
+    if start and start >= len(matches):
+        return None
+    return {**data, "products": matches[start:start+PAGE_SIZE], "listing": {
+        "number": page, "filters": filters, "total": len(matches),
+        "pages": max(1, (len(matches)+PAGE_SIZE-1)//PAGE_SIZE), "invalid_range": low > high}}
+
+
+def pager(data):
+    listing = data.get("listing")
+    if not listing or listing["pages"] < 2:
+        return ""
+    page, last = listing["number"], listing["pages"]
+    def anchor(n, label):
+        params = dict(listing["filters"])
+        if n > 1:
+            params["page"] = n
+        href = "?" + urlencode(params) if params else "./"
+        return f'<a href="{esc(href)}">{label}</a>'
+    links = [anchor(page-1, "Previous")] if page > 1 else []
+    for n in range(1, last+1):
+        if n == page:
+            links.append(f'<strong aria-current="page">{page}</strong>')
+        elif n in (1, last) or abs(n-page) <= 2:
+            links.append(anchor(n, n))
+        elif abs(n-page) == 3:
+            links.append("…")
+    if page < last:
+        links.append(anchor(page+1, "Next"))
+    return '<nav class="catalog-pages" aria-label="Product pages">' + " ".join(links) + "</nav>"
+
+
 def catalog_filter(data):
-    options = "".join(f'<option value="{esc(category_key(c))}">{esc(c["name"])}</option>' for c in data["collections"])
-    return ('<div hidden data-catalog-filter><div class="filter-fields">'
-            '<label>Search flowers<input type="search" id="flower-search" placeholder="Name, description or SKU"></label>'
-            '<label>Collection<select><option value="">All collections</option>' + options + '</select></label>'
-            '<label>Minimum price ($)<input type="number" min="0" step=".01" data-min></label>'
-            '<label>Maximum price ($)<input type="number" min="0" step=".01" data-max></label>'
-            '<label><input type="checkbox"> Hide sold-out items</label><button type="button">Clear filters</button>'
-            '</div><p role="status"></p></div>')
+    listing = data["listing"]
+    fields = listing["filters"]
+    options = "".join(f'<option value="{esc(category_key(c))}"'
+                      f'{" selected" if fields.get("group") == category_key(c) else ""}>{esc(c["name"])}</option>'
+                      for c in data["collections"])
+    status = "Minimum price exceeds maximum price." if listing["invalid_range"] else (
+        f'{listing["total"]} result{"s" if listing["total"] != 1 else ""}')
+    return (f'<form method="get" action="./" class="catalog-search"><div class="filter-fields">'
+            f'<label>Search flowers<input type="search" name="q" maxlength="200" value="{esc(fields.get("q"))}" '
+            'id="flower-search" placeholder="Name, description or SKU"></label>'
+            '<label>Collection<select name="group"><option value="">All collections</option>' + options + '</select></label>'
+            f'<label>Minimum price ($)<input type="number" name="min" min="0" step=".01" value="{esc(fields.get("min"))}"></label>'
+            f'<label>Maximum price ($)<input type="number" name="max" min="0" step=".01" value="{esc(fields.get("max"))}"></label>'
+            f'<label><input type="checkbox" name="available" value="1"{" checked" if "available" in fields else ""}> Hide sold-out items</label>'
+            '<button type="submit">Search flowers</button><a href="./">Clear filters</a>'
+            f'</div><p role="status">{status}</p></form>')
 
 
 def category_memberships(collections):
@@ -316,25 +491,10 @@ def search_words(row):
     return " ".join(row.get(k, "") for k in ("title", "subtitle", "sku", "description"))
 
 
-def searchable(path, data):
-    cards = []
-    memberships = category_memberships(data["collections"])
-    for row in data["products"]:
-        keys = memberships(row)
-        prices = [int(s["price"].replace(".", "")) for s in row["sizes"]]
-        if row["price_cents"] is not None:
-            prices.append(row["price_cents"])
-        words = search_words(row)
-        attrs = (f' data-words="{esc(words)}" data-groups="{esc(json.dumps(sorted(keys)))}"'
-                 f' data-prices="{esc(json.dumps(prices))}" data-status="{esc(row["availability"])}"')
-        cards.append(product_card(path, row, attrs))
-    return '<div class="grid product-grid">' + "".join(cards) + '</div>' if cards else products(path, [])
-
-
-def product_card(path, row, attrs=""):
-    return (f'<article class="product-card"{attrs}><a href="{esc(relative(path, url_for("products", row)))}">'
+def product_card(path, row):
+    return (f'<article class="product-card"><a href="{esc(relative(path, url_for("products", row)))}">'
             f'{image(path, row, card=True)}<div><h3>{esc(row["title"])}</h3>'
-            f'<p>{esc(price(row["price_cents"]))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></a></article>')
+            f'<p>{esc(listing_price(row))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></a></article>')
 
 
 def directory(path, data, *, indexed=False):
@@ -363,6 +523,8 @@ def area_selection(path, data, area=None):
         memberships = category_memberships(data["collections"])
         rows = [p for p in rows if category_key(category) in memberships(p)]
     selected = featured_products(rows, data["shop"].get("featured_order", "manual"))[:4]
+    if category and len(selected) < 4:
+        selected = (selected + [row for row in rows if row not in selected])[:4]
     if not selected:
         return ""
     title = category["name"] if category else "Featured arrangements"
@@ -409,6 +571,42 @@ def price_choices(item):
     return sizes
 
 
+AS_SHOWN = re.compile(r"\bas[ \t-]+shown\b", re.I)
+
+
+def pictured_choice(item, choices):
+    """Prefer the florist's explicit size, otherwise recognize one unambiguous label."""
+    marked = [c for c in choices if c[0] >= 0 and item["sizes"][c[0]].get("pictured")]
+    matches = marked or [c for c in choices if AS_SHOWN.search(c[1])]
+    return matches[0] if len(matches) == 1 else None
+
+
+def listing_price(item):
+    """Display the least expensive actual option without changing checkout indexes."""
+    choices = price_choices(item)
+    if not choices:
+        return price(None)
+    _, label, cents = min(choices, key=lambda option: option[2])
+    if all(amount == cents for _, _, amount in choices):
+        return price(cents)
+    result = f"From {price(cents)} · {label or 'Standard'}"
+    shown = pictured_choice(item, choices)
+    if shown and shown[2] != cents:
+        label = re.sub(r"(?i)\(as[ \t-]+shown\)", "", shown[1])
+        label = AS_SHOWN.sub("", label).strip(" —–-·,")
+        if label.startswith("(") and label.endswith(")"):
+            label = label[1:-1].strip()
+        result += f" · As shown {price(shown[2])}"
+        if label:
+            result += " · " + label
+    return result
+
+
+def availability_text(item):
+    return {"available": "Available", "sold-out": "Sold out", "call-only": "Contact the shop to order",
+            "call": "Order subject to availability" if online_orderable(item) else "Call for availability"}[item["availability"]]
+
+
 def purchase_options(item):
     return "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
                    f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in price_choices(item))
@@ -429,8 +627,13 @@ def shop_action(shop, item, preview, products=()):
         f'<label><input type="checkbox" data-storefront-addon data-product="{esc(row["slug"])}" '
         f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
         f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
+    selected = ""
+    choices = price_choices(item)
+    if len(choices) > 1:
+        _, label, amount = choices[0]
+        selected = f'<output data-selected-price aria-live="polite">{esc(label or "Standard")} · {price(amount)}</output>'
     return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
-            f'<label>Size <select name="size">{purchase_options(item)}</select></label>'
+            f'<label>Size <select name="size">{purchase_options(item)}</select></label>{selected}'
             + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
             '<button class="button" type="submit">Add to cart</button>'
@@ -445,18 +648,48 @@ def json_script(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def product_images(base, item):
+    photos = [item.get("photo")] + [row.get("photo") for row in item.get("gallery", [])]
+    return [base + "/assets/" + name for name in dict.fromkeys(photos) if ASSET.fullmatch(name or "")]
+
+
+def sitemap_xml(base, pages, modified):
+    entries = ['<?xml version="1.0" encoding="UTF-8"?>\n',
+               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+               'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">']
+    for path, (section, item) in pages.items():
+        if path in PRIVATE_PAGES:
+            continue
+        entries.append(f"<url><loc>{esc(base + path)}</loc>")
+        if modified.get(path):
+            entries.append(f"<lastmod>{esc(modified[path])}</lastmod>")
+        if section in ("products", "locations", "pages"):
+            for url in product_images(base, item):
+                entries.append(f"<image:image><image:loc>{esc(url)}</image:loc></image:image>")
+        entries.append("</url>")
+    return "".join(entries) + "</urlset>"
+
+
+def listing_path(data, path):
+    page = data.get("listing", {}).get("number", 1)
+    return path + (f"?page={page}" if page > 1 else "")
+
+
 def structured(data, path, section, item):
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     if not base:
         return ""
+    organization = {"@id": base + "/#organization"}
+    website = {"@id": base + "/#website"}
     if section == "products":
         value = {"@context": "https://schema.org", "@type": "Product", "name": item["title"],
                  "url": base + path, "description": item["description"]}
         if item["sku"]:
             value["sku"] = item["sku"]
-        if item["photo"]:
-            value["image"] = base + "/assets/" + item["photo"]
+        images = product_images(base, item)
+        if images:
+            value["image"] = images[0] if len(images) == 1 else images
         if item["availability"] in ("available", "sold-out") and not item["order_url"]:
             stock = "InStock" if item["availability"] == "available" else "OutOfStock"
             offers = [{"@type": "Offer", "priceCurrency": "USD", "price": f"{cents / 100:.2f}",
@@ -464,15 +697,43 @@ def structured(data, path, section, item):
                        "name": label or item["title"]} for _, label, cents in price_choices(item)]
             if offers:
                 value["offers"] = offers[0] if len(offers) == 1 else offers
-    elif section == "locations" or section == "home" and data["locations"]:
+    elif section in ("locations", "home"):
         def location(row):
-            return {"@type": "Florist", "@id": base + url_for("locations", row) + "#florist", "name": row["name"],
+            images = product_images(base, row)
+            return {**({"image": images} if images else {}),
+                    **({"openingHoursSpecification": weekly_hours(row["weekly_hours"])} if row.get("weekly_hours") else {}),
+                    **({"hasMap": directions_url(row)} if row.get("map_mode") != "off" and row.get("address") and row.get("city") else {}),
+                    **({"sameAs": [outside(row["profile_url"])]} if outside(row.get("profile_url", "")) else {}),
+                    "@type": "Florist", "branchOf": organization, "@id": base + url_for("locations", row) + "#florist", "name": row["name"],
                     "url": base + url_for("locations", row), "telephone": row["phone"] or shop["phone"],
                     **({"description": row["description"]} if row.get("description") else {}),
                     "address": {"@type": "PostalAddress", "streetAddress": row["address"], "addressLocality": row["city"],
                                 "addressRegion": row["region"], "postalCode": row["zip"], "addressCountry": "US"}}
-        value = ({"@context": "https://schema.org", **location(item)} if item else
-                 {"@context": "https://schema.org", "@graph": [location(row) for row in data["locations"]]})
+        if item:
+            value = {"@context": "https://schema.org", **location(item)}
+        else:
+            business = {**organization, "@type": "Organization", "name": shop["name"], "url": base + "/"}
+            if ASSET.fullmatch(shop.get("logo") or ""):
+                business["logo"] = base + "/assets/" + shop["logo"]
+            profiles = [outside(shop.get(key, "")) for key in ("instagram", "facebook", "pinterest")]
+            if any(profiles):
+                business["sameAs"] = list(dict.fromkeys(filter(None, profiles)))
+            site = {**website, "@type": "WebSite", "name": shop["name"], "url": base + "/", "publisher": organization}
+            value = {"@context": "https://schema.org", "@graph": [site, business, *map(location, data["locations"])]}
+    elif section in ("catalog", "collections", "delivery"):
+        kind = "areas" if section == "delivery" else "products"
+        start = (data.get("listing", {}).get("number", 1) - 1) * PAGE_SIZE
+        entries = [{"@type": "ListItem", "position": position, "url": base + url_for(kind, row),
+                    "name": row.get("title") or row.get("name")} for position, row in enumerate(data[kind], start + 1)]
+        value = {"@context": "https://schema.org", "@type": "CollectionPage", "isPartOf": website,
+                 "url": base + listing_path(data, path), "mainEntity": {"@type": "ItemList", "itemListElement": entries}}
+    elif section == "areas":
+        value = {"@context": "https://schema.org", "@type": "Service", "serviceType": "Flower delivery",
+                 "url": base + path, "provider": organization,
+                 "areaServed": ", ".join(filter(None, (item["name"], item["region"])))}
+    elif section in ("about", "contact"):
+        value = {"@context": "https://schema.org", "@type": "AboutPage" if section == "about" else "ContactPage",
+                 "url": base + path, "isPartOf": website, "about": organization}
     else:
         return ""
     return f'<script type="application/ld+json">{json_script(value)}</script>'
@@ -523,32 +784,95 @@ def metadata(data, section, item, title, description):
             description = f"Request a wedding or event consultation with {name}{local}."
         else:
             description = f"{page_title}. Explore flowers from {name}{local}."
+    if section == "areas" and len(page_title) > 65:
+        page_title = title
+        if len(title) > 65:
+            page_title = item["name"] + " | Flower delivery"
+    if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
+        description = search_description(f"{listing_price(item)}. {description}")
     return meta.get("seo_title") or page_title, meta.get("seo_description") or search_description(description)
 
 
-def seo_warnings(data):
+def search_records(data):
+    """Build the same snippets as render(), without rendering every page or loading a theme."""
     seen = {}
-    for section in PREFIXES:
-        for row in data[section]:
-            path = url_for(section, row)
-            name = row.get("name") or row.get("title")
-            title = "Flower delivery to " + ", ".join(filter(None, (name, row["region"]))) if section == "areas" else name
-            values = metadata(data, section, row, title, row["description"])
-            for label, text in zip(("title", "description"), values):
+    records = {}
+    for section in ("shop", *PREFIXES):
+        for row in ([data["shop"]] if section == "shop" else data[section]):
+            name = row.get("title") or row.get("name")
+            if section == "shop":
+                path = "/"
+                values = metadata(data, "home", None, row.get("headline") or name, row["intro"])
+            else:
+                path = url_for(section, row)
+                title = "Flower delivery to " + ", ".join(filter(None, (name, row["region"]))) if section == "areas" else name
+                values = metadata(data, section, row, title, row["description"])
+            messages, suggestions = [], []
+            records[path] = {"section": section, "path": path, "name": name,
+                             "snippet": dict(zip(("title", "description"), values)),
+                             "messages": messages, "suggestions": suggestions}
+            def compare(label, text):
                 key = (label, " ".join(text.casefold().split()))
-                if key in seen:
-                    yield f"{path} repeats the search {label} for {seen[key]}."
-                else:
-                    seen[key] = path
-            if section == "areas" and row["description"] and len(row["description"].split()) < 12:
-                yield f"Check delivery coverage and add specific local details for {name}."
+                if not key[1]:
+                    return
+                other = seen.setdefault(key, path)
+                if path != other:
+                    messages.append(f"Same {label} as {other}. Check what makes each page distinct.")
+
+            compare("search title", values[0])
+            compare("search description", values[1])
+            if len(values[0]) > 65:
+                suggestions.append(f"Long title ({len(values[0])} characters). Put identifying details first.")
+            if len(values[1]) > 160:
+                suggestions.append("A long description may be shortened in search results.")
+            elif len(values[1]) < 50:
+                suggestions.append("A short description leaves room for more helpful details.")
+            if section == "areas":
+                details = row["description"]
+                if len(details.split()) < 12:
+                    messages.append(f"Check coverage and add specific local delivery details for {name}.")
+                if details:
+                    normalized = re.sub(re.escape(name), "{place}", details, flags=re.I)
+                    compare("delivery instructions apart from the destination", re.sub(r"\b[0-9]{5}\b", "{zip}", normalized))
             if section == "products":
+                compare("product name", name)
+                if (sum(bool(AS_SHOWN.search(size["name"])) for size in row["sizes"]) > 1
+                        and not any(size.get("pictured") for size in row["sizes"])):
+                    messages.append("Multiple sizes say As shown. Select one pictured size to show its price.")
+                if not row.get("photo"):
+                    messages.append(f"Add a photo for {name} so shoppers can see the arrangement.")
                 if not any(belongs_to_category(row, group) for group in data["collections"]):
-                    yield f"{name} has no visible collection. Check its catalog links."
+                    messages.append(f"{name} has no visible collection. Check its catalog links.")
                 if row["availability"] == "available" and not row["order_url"] and not price_choices(row):
-                    yield f"Check the online price for {name}."
+                    messages.append(f"Check the online price for {name}.")
                 if row.get("checkout_addon") and not online_orderable(row):
-                    yield f"{name} cannot currently be purchased as a checkout add-on."
+                    messages.append(f"{name} cannot currently be purchased as a checkout add-on.")
+                if len(row["description"].split()) < 6:
+                    suggestions.append("Describe the flowers, colors or size to help shoppers compare arrangements.")
+    return records
+
+
+def search_review(data, published, draft):
+    previous = search_records(published) if published else {}
+    indices = {url_for(section, row): i for section in PREFIXES for i, row in enumerate(draft[section])}
+    result = []
+    for path, row in search_records(data).items():
+        prior = previous.pop(path, None)
+        hints = row["messages"] or row["suggestions"]
+        changed = not prior or prior["snippet"] != row["snippet"]
+        if not hints and not changed and not (prior["messages"] or prior["suggestions"]):
+            continue
+        status = "New" if not prior else "Changed" if changed else "Existing"
+        if prior and not hints and (prior["messages"] or prior["suggestions"]):
+            status = "Resolved"
+        result.append({**row, "index": indices.get(path), "status": status,
+                       "published": prior["snippet"] if prior else None})
+    for path, row in previous.items():
+        redirected = any(entry["old"] == path for entry in data["redirects"])
+        result.append({**row, "status": "Removed", "index": None, "published": row["snippet"], "snippet": None,
+                       "messages": [] if redirected else ["This page will disappear. Check its old links before publishing."],
+                       "suggestions": []})
+    return sorted(result, key=lambda row: (not row["messages"], row["status"] == "Existing", not row["suggestions"]))
 
 
 def breadcrumbs(data, section, item, path, title, base):
@@ -568,7 +892,7 @@ def breadcrumbs(data, section, item, path, title, base):
                 trail.append((primary["name"], url_for("collections", primary)))
     elif section == "areas":
         trail.append(("Flower delivery", "/delivery/"))
-    trail.append((title, path))
+    trail.append((title, listing_path(data, path)))
     links = [link(path, target, label) for label, target in trail[:-1]]
     links.append(f'<span aria-current="page">{esc(title)}</span>')
     nav = '<nav class="shop-trail" aria-label="Breadcrumb">' + " / ".join(links) + "</nav>"
@@ -663,7 +987,18 @@ def checkout_addons(data, path):
             '<div class="checkout-addon-grid">' + "".join(cards) + '</div></section>')
 
 
-def checkout_view(data, path):
+def review_choice(shop):
+    options = ""
+    if shop.get("review_email"):
+        options += '<option value="email">Email me once</option>'
+    if shop.get("review_sms"):
+        options += '<option value="sms">Text me once (message and data rates may apply, reply STOP to opt out)</option>'
+    return ('<label>May we ask you for a review after fulfillment? Optional'
+            '<select name="review_consent"><option value="">No request</option>' + options +
+            '</select></label>') if options else ""
+
+
+def checkout_view(data, path, *, demo=False):
     number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
     contact = phone(number) or link(path, "/contact/", "Contact the shop")
     occasion_options = "".join(f'<option value="{esc(name)}">{esc(name)}</option>' for name in order_occasions.OCCASION_CHOICES)
@@ -687,7 +1022,7 @@ def checkout_view(data, path):
 <p role="status" data-estimate-status></p>
 </div>
 </div>
-<p class="checkout-summary-note">The shop must accept your order. If it declines your order, your payment will be reversed.</p>
+<p class="checkout-summary-note">{"This demo uses fictional contacts. No payment, delivery or email will be sent." if demo else "The shop must accept your order. If it declines your order, your payment will be reversed."}</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <div class="checkout-details">{checkout_addons(data, path)}
 <form data-storefront-checkout>
@@ -696,6 +1031,7 @@ def checkout_view(data, path):
 <label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
 <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
 <label>Phone <input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label>
+{review_choice(data["shop"])}
 {checkout_address("billing", "Billing address", "billing")}
 </fieldset>
 <fieldset><legend>Pickup or delivery</legend>
@@ -716,7 +1052,7 @@ def checkout_view(data, path):
 <p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
 </form></div></div>
-{checkout_payment(data["shop"], path)}"""
+{"" if demo else checkout_payment(data["shop"], path)}"""
 
 
 def featured_products(products, order="manual"):
@@ -732,7 +1068,7 @@ def featured_products(products, order="manual"):
                   int(row['featured_sequence']) if row.get('featured_sequence') else 0))[:12]
 
 
-def content(data, path, section, item, *, preview=False, bloom=False):
+def content(data, path, section, item, *, preview=False, bloom=False, demo=False):
     shop = data["shop"]
     if section == "home":
         featured = featured_products(data["products"], shop.get("featured_order", "manual"))
@@ -749,8 +1085,8 @@ def content(data, path, section, item, *, preview=False, bloom=False):
         return title, shop["intro"], body
     if section == "catalog":
         return "Shop flowers", shop["intro"], (heading("Shop flowers")
-                + ("" if preview else catalog_filter(data)) + collection_tree(path, data["collections"])
-                + searchable(path, data))
+                + catalog_filter(data) + collection_tree(path, data["collections"])
+                + products(path, data["products"]))
     if section == "sitemap":
         return "Site map", "", site_index(path, data, preview)
     if section == "consultation":
@@ -762,23 +1098,20 @@ def content(data, path, section, item, *, preview=False, bloom=False):
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
         return "Your cart", "", ('<header class="section-heading"><h1 id="order-confirmation-heading" tabindex="-1">Your cart</h1></header>'
-            + '<div data-checkout-entry>' + checkout_view(data, path)
+            + '<div data-checkout-entry>' + checkout_view(data, path, demo=demo)
             + '</div><section data-order-confirmation class="order-confirmation" hidden aria-labelledby="order-confirmation-heading">'
             + '<p data-confirmation-message role="status"></p><div data-confirmation-details></div>'
             + '<div class="confirmation-actions"><button type="button" class="button" data-print-receipt disabled>Print receipt</button>'
-            + '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>'
+            + ('' if demo else '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>')
             + link(path, "/catalog/", "Continue shopping") + '</div><p role="status" data-receipt-status></p></section>')
     if section == "collections":
-        memberships = category_memberships(data["collections"])
-        rows = [row for row in data["products"] if category_key(item) in memberships(row)]
+        rows = data["products"]
         return item["name"], item["description"], (heading(item["name"], item["description"])
                 + collection_tree(path, data["collections"], category_key(item)) + products(path, rows))
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
-        availability = {"available": "Available", "sold-out": "Sold out", "call-only": "Contact the shop to order",
-                        "call": "Order subject to availability" if online_orderable(item) else "Call for availability"}
         body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
-                f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
+                f'<p class="price">{esc(listing_price(item))}</p><p>{esc(availability_text(item))}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
                 f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body + gallery(path, item)
@@ -788,8 +1121,9 @@ def content(data, path, section, item, *, preview=False, bloom=False):
     if section == "areas":
         title = "Flower delivery to " + ", ".join(filter(None, (item["name"], item["region"])))
         zips = f'<p>ZIP codes served: {esc(item["zips"])}</p>' if item["zips"] else ""
-        return title, item["description"], (heading(title, item["description"]) + zips + town_maps(data, item)
-                + link(path, "/catalog/", "Browse flowers", css="button") + area_selection(path, data, item)
+        return title, item["description"], (heading(title, item["description"]) + zips
+                + link(path, "/catalog/", "Browse flowers", css="button") + town_details(data, path, item)
+                + area_selection(path, data, item) + town_maps(data, item)
                 + '<p>' + link(path, "/delivery/", "All delivery locations") + '</p>')
     if section == "contact":
         return "Contact & hours", "", (heading("Contact & hours") + f'<p>{phone(shop["phone"])} {email(shop["email"])}</p>' + addresses(data, path)
@@ -798,7 +1132,15 @@ def content(data, path, section, item, *, preview=False, bloom=False):
         pin = store_map(item)
         details = location_details(dict(item, directions_url="") if pin else item)
         intro = heading(item["name"], item["description"]) + details
-        return item["name"], item["description"], page_intro(intro, pin, bloom=bloom)
+        town = next((a for a in data["areas"] if a["slug"] == item.get("delivery_slug")), None)
+        if town:
+            intro += link(path, url_for("areas", town), "Order flowers for " + town["name"], css="button")
+        if outside(item.get("profile_url", "")):
+            intro += external(item["profile_url"], "View our business profile")
+        photos = ""
+        if item.get("photo") or item.get("gallery"):
+            photos = '<div class="branch-photos">' + image(path, item) + gallery(path, item) + '</div>'
+        return item["name"], item["description"], page_intro(intro, pin, bloom=bloom) + photos
     if section == "about":
         title = "About " + shop["name"]
         intro = page_heading(title, shop, "about")
@@ -812,7 +1154,7 @@ def content(data, path, section, item, *, preview=False, bloom=False):
     if item.get("consultation_link") and shop.get("consultations"):
         actions += link(path, "/request-a-consultation/", "Request a consultation", css="button")
     body = page_intro(intro, photo, bloom=bloom, actions=actions)
-    return item["title"], item["description"], body + gallery(path, item)
+    return item["title"], item["description"], body + gallery(path, item) + related_links(data, path, item)
 
 
 def footer_resources(context, path):
@@ -913,9 +1255,22 @@ def design_label(design):
         raise
 
 
-def render(data, path, *, preview=False, design="garden", builtin_only=False):
+def asset_url(path, name, content):
+    """Keep references fresh when a proxy extends the browser cache lifetime."""
+    digest = sha256(content.encode("utf-8")).hexdigest()[:16]
+    return relative(path, "/assets/" + name) + "?v=" + digest
+
+
+def cart_url(path):
+    cart = STYLE.with_name("storefront-cart.js").read_text(encoding="utf-8")
+    return asset_url(path, "cart.js", cart)
+
+
+def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar=""):
     theme = None
-    if not builtin_only:
+    if demo_bar and not builtin_only:
+        theme = storefront_themes.load_demo(design)
+    elif not builtin_only:
         try:
             theme = storefront_themes.load(design)
         except ValueError:
@@ -927,34 +1282,60 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     pages = routes(data)
+    def core_css():
+        return STYLE.read_text(encoding="utf-8") + ("" if theme else DESIGNS[design]["style"])
     if path == "/assets/site.css":
-        return STYLE.read_text(encoding="utf-8") + ("" if theme else DESIGNS[design]["style"]), "text/css"
+        return core_css(), "text/css"
     if path == "/assets/theme.css":
         return (theme.css(), "text/css") if theme else None
     if path == "/storefront.json":
         # Keep internal editor data and the POS schema away from integrators.
-        return json.dumps({"schema_version": 1, "currency": "USD", **data}, ensure_ascii=False), "application/json"
+        public = {**data, "locations": [{k: v for k, v in row.items() if k not in {"review_store", "review_url"}}
+                                           for row in data["locations"]]}
+        return json.dumps({"schema_version": 1, "currency": "USD", **public}, ensure_ascii=False), "application/json"
     if path == "/robots.txt":
         return ("User-agent: *\n" + f"Sitemap: {base}/sitemap.xml\n"), "text/plain"
     if path == "/sitemap.xml":
-        entries = "".join(f"<url><loc>{esc(base + target)}</loc></url>" for target in pages if target not in PRIVATE_PAGES)
-        return '<?xml version="1.0" encoding="UTF-8"?>\n' + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + entries + "</urlset>", "application/xml"
+        return sitemap_xml(base, pages, data.get("_modified", {})), "application/xml"
     if path not in pages:
         return None
     section, item = pages[path]
+    original = data
+    number = 1
+    filtered = False
+    if section in ("catalog", "collections"):
+        data = listing_page(data, section, item, query)
+        if data is None:
+            return None
+        number = data["listing"]["number"]
+        filtered = bool(data["listing"]["filters"])
+    page_url = base + listing_path(data, path)
     bloom = theme is not None and design == "virginia-heritage" and shop.get("heritage_layout") == "bloom"
-    title, description, body = content(data, path, section, item, preview=preview, bloom=bloom)
+    title, description, body = content(data, path, section, item, preview=preview, bloom=bloom, demo=bool(demo_bar))
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
-    indexable = not preview and path not in PRIVATE_PAGES
+    indexable = not demo_bar and not preview and not filtered and path not in PRIVATE_PAGES
     trail, trail_schema = breadcrumbs(data, section, item, path, title, base if indexable else "")
     title, description = metadata(data, section, item, title, description)
+    if number > 1:
+        title += f" · Page {number}"
+        description = search_description(f"Page {number}. {description}")
     verification = os.getenv("POS_STOREFRONT_GOOGLE_VERIFICATION", "") if indexable and section == "home" else ""
     verify_tag = f'<meta name="google-site-verification" content="{esc(verification)}">' if verification else ""
-    canonical = (f'<link rel="canonical" href="{esc(base + path)}"><meta property="og:url" content="{esc(base + path)}">'
+    canonical = (f'<link rel="canonical" href="{esc(page_url)}"><meta property="og:url" content="{esc(page_url)}">'
                  if base and indexable else "")
-    image_name = meta.get("photo", "")
-    social_photo = (f'<meta property="og:image" content="{esc(base + "/assets/" + image_name)}">'
-                    if base and ASSET.fullmatch(image_name) and indexable else "")
+    social = ""
+    if base and indexable:
+        image_name = meta.get("photo") or shop.get("photo") or shop.get("logo") or ""
+        image_url = base + "/assets/" + image_name if ASSET.fullmatch(image_name) else ""
+        if image_url and (not meta.get("photo") or section == "home"):
+            image_url += "?width=640"
+        tags = {"og:type": "website", "og:site_name": shop["name"], "og:title": title,
+                "og:description": description, "og:image": image_url, "twitter:card": "summary",
+                "twitter:title": title, "twitter:description": description, "twitter:image": image_url}
+        for key, value in tags.items():
+            if value:
+                attr = "property" if key.startswith("og:") else "name"
+                social += f'<meta {attr}="{key}" content="{esc(value)}">'
     nav = [("/catalog/", "Shop flowers"), ("/delivery/", "Delivery"), ("/contact/", "Contact & hours")]
     if shop["about"]:
         nav.append(("/about/", "About"))
@@ -979,19 +1360,24 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = structured(data, path, section, item) + trail_schema if indexable else ""
-    scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
-    if not preview and path=="/checkout/":
+    scripts = ""
+    if not preview:
+        scripts = f'<script defer src="{esc(cart_url(path))}"></script>'
+    if demo_bar and path == "/checkout/":
+        scripts = '<script defer src="/static/live-demo-checkout.js"></script>' + scripts
+    elif not preview and path=="/checkout/":
         scripts="".join(f'<script defer src="{esc(relative(path, asset))}"></script>' for asset in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js"))+scripts
     layout = None
     if theme:
+        membership = category_memberships(data["collections"])
         def public_row(row, prefix):
             return {**row, "url": relative(path, url_for(prefix, row)),
                     "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
                     **({"collection_names": [row.get("collection", ""), *row.get("additional_collections", "").splitlines()]} if prefix == "products" else {}),
                     **({"map_directions": directions_url(row)} if prefix == "locations" else {}),
-                    **({"category_keys": [category_key(c) for c in data['collections'] if belongs_to_category(row, c)]} if prefix == "products" else {}),
+                    **({"category_keys": sorted(membership(row))} if prefix == "products" else {}),
                     **({"category_key": category_key(row), "parent_key": category_parent(row)} if prefix == "collections" else {}),
-                    **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
+                    **({"price_label": listing_price(row), "availability_text": availability_text(row)} if prefix == "products" else {})}
         public_products = [public_row(row, "products") for row in data["products"]]
         urls = {key: relative(path, target) for key, target in
                 {"home": "/", "catalog": "/catalog/", "delivery": "/delivery/", "contact": "/contact/",
@@ -1024,6 +1410,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 context["bloom"] = bloom_settings(context)
                 methods = payment_methods(shop)
                 context["bloom"].update(
+                    local_home=storefront_themes.safe_fragment(local_home(data, path) if section == "home" else ""),
                     year=date.today().year,
                     signup=shop.get("newsletter_mode") != "off",
                     payments=methods,
@@ -1036,45 +1423,54 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                     subscribe=relative(path, "/website-visitor/newsletter"),
                 )
                 if section == "catalog":
-                    query = data.get("preview_query", "") if preview else ""
-                    summary = (f'<p>{len(public_products)} results for “{esc(query)}”. '
-                               f'{link(path, "/catalog/", "Clear search")}</p>' if query else "")
-                    body = (heading("Shop flowers") + summary + ("" if preview else catalog_filter(data))
+                    body = (heading("Shop flowers") + catalog_filter(data)
                             + '<details class="bloom-directory"><summary>Browse all collections</summary>'
-                            + collection_tree(path, data["collections"]) + '</details>' + searchable(path, data))
+                            + collection_tree(path, data["collections"]) + '</details>' + products(path, data["products"]))
                     context["content"] = storefront_themes.safe_fragment(body)
             # Checkout stays a core component; themes can style it and change its surrounding layout.
             if section != "checkout":
                 custom = theme.render(section, context)
                 if custom is not None:
                     # The order form is always supplied by the core, outside the page template.
-                    body = custom
+                    body = (catalog_filter(data) if section == "catalog" else "") + custom
                     if section == "products" and str(context["product_action"]) not in body:
                         body += str(context["product_action"])
-            context["content"] = storefront_themes.safe_fragment(trail + body)
+            if section == "home" and not bloom:
+                body += local_home(data, path)
+            context["content"] = storefront_themes.safe_fragment(trail + body + pager(data))
             layout = theme.render("layout", context)
             if layout is not None and str(context["content"]) not in layout:
                 raise ValueError("The storefront layout must include the core content.")
         except ValueError:
-            return render(data, path, preview=preview, design="garden", builtin_only=True)
+            return render(original, path, preview=preview, design="garden", builtin_only=True, query=query, demo_bar=demo_bar)
     if layout is None:
+        if section == "home" and theme is None:
+            body += local_home(data, path)
         layout = f"""<a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
 <header class="top"><div class="top-inner">{link(path, "/", shop["name"], css="brand")}
 <nav aria-label="Main navigation">{nav_html}</nav></div></header>
-<main id="content">{trail}{body}</main>
+<main id="content">{trail}{body}{pager(data)}</main>
 <footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer>"""
     else:
         layout = preview_note + announcement + layout
-    theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
+    tracking = ' data-campaign-tracking="on"' if shop.get("campaign_tracking") and not preview else ""
+    theme_style = ""
+    if theme:
+        css_url = asset_url(path, "theme.css", theme.css())
+        if demo_bar:
+            css_url += "&theme=" + design
+        theme_style = f'<link rel="stylesheet" href="{esc(css_url)}">'
+    if demo_bar:
+        theme_style += '<link rel="stylesheet" href="/static/live-demo.css">'
+        layout = demo_bar + layout
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
 <link rel="icon" type="image/png" sizes="64x64" href="{esc(relative(path, FAVICON))}">
 <link rel="apple-touch-icon" sizes="192x192" href="{esc(relative(path, TOUCH_ICON))}">
 {'<meta name="robots" content="noindex, nofollow">' if not indexable else ''}
-{verify_tag}{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
-<body data-storefront-design="{esc(design)}">{layout}</body></html>""", "text/html"
+{verify_tag}{canonical}{social}<link rel="stylesheet" href="{esc(asset_url(path, "site.css", core_css()))}">{theme_style}{data_markup}{scripts}</head>
+<body data-storefront-design="{esc(design)}"{tracking}>{layout}</body></html>""", "text/html"
 
 

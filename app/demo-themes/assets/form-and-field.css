@@ -1,0 +1,60 @@
+:root{--paper:#fcfcf9;--card:#f1f1ea;--ink:#11120f;--accent:#090c09;--field:#464641;--rule:#252623;--foot:#151612;--face:'Helvetica Neue',Arial,sans-serif;--tracking:-.061em;--heading-weight:700;--neon:#cbfa45;--measure:min(93%,88rem)}
+.mast-inner{grid-template-areas:"brand primary tools";grid-template-columns:auto 1fr auto;min-height:5.45rem}
+.mast{border-bottom:1.5px solid}
+.locality,.tools button span{display:none}
+.primary{font-weight:500;gap:clamp(1rem,1.65vw,2.3rem);letter-spacing:-.025em}
+.wordmark{font-size:clamp(2rem,3vw,3rem);letter-spacing:-.07em;gap:.24em}
+.wordmark svg{width:.9em;height:.9em}
+.tools{gap:.65rem}
+.bag{background:var(--ink);color:white;padding:.65rem 1.25rem}
+.bag b{background:var(--neon);color:var(--ink)}
+.fresh{display:grid;grid-template-columns:55% 45%;min-height:clamp(33rem,43vw,51rem)}
+.print{position:relative;background:#172588}
+.print img{position:absolute;inset:0;height:100%;width:100%;object-fit:cover;object-position:50% 46%}
+.print small{position:absolute;left:5.5%;bottom:5%;color:white;font:500 .75rem monospace;letter-spacing:.07em}
+.fresh-copy{padding:clamp(2rem,3.6vw,4rem) 9% 2rem;display:flex;flex-direction:column;align-items:start}
+.fresh-copy .kicker{font:500 .8rem/1.3 'Courier New',monospace;letter-spacing:.055em;display:flex;align-items:center;gap:.7rem;margin:0 0 2.2rem}
+.fresh-copy .kicker span{width:.9em;height:.9em;background:#203cbe;border-radius:50%}
+.fresh-copy h1{font:700 clamp(5.2rem,8.9vw,10.45rem)/.81 Arial,sans-serif;letter-spacing:-.077em;margin:0}
+.fresh-copy h1 span{color:#1837c7}
+.fresh-copy p:not(.kicker){font:400 clamp(1.03rem,1.4vw,1.45rem)/1.32 Arial,sans-serif;letter-spacing:-.02em;max-width:34ch;margin:1.65rem 0}
+.fresh-copy .button{background:var(--ink);color:white;gap:4.5rem;padding:1rem 1.25rem;font-size:1rem;font-weight:500}
+.fresh-copy .button:hover{background:#203dcf}
+.fresh-copy nav{width:100%;display:grid;gap:0;margin-top:auto;padding-top:1.65rem}
+.fresh-copy nav a{display:flex;justify-content:space-between;border-top:1px solid;padding:.65rem 0;align-items:center;font-size:1.03rem;letter-spacing:-.02em}
+.fresh-copy nav span{font-size:1.4rem;line-height:1}
+.service{border-block:1.5px solid;background:var(--neon);padding-block:1.15rem}
+.service a{font-weight:600;letter-spacing:-.025em}
+.picks .section-lead::before{content:"01 / 03";font:500 .85rem 'Courier New',monospace;letter-spacing:.04em}
+.picks .section-lead h2{margin-right:auto}
+.section-lead h2{font-size:clamp(2.6rem,5.5vw,6rem)}
+.product-card div{border-top:1px solid;margin-top:1rem;padding:.7rem 0 0}
+.product-card p{font:500 .84rem/1.45 'Courier New',monospace;text-transform:uppercase}
+.product-card h3{font-weight:500;letter-spacing:-.035em}
+.product-card img{aspect-ratio:1}
+.product-card:hover h3{text-decoration:none!important;color:#1935c6}
+.tiles{gap:0}
+.tiles span{border:1px solid;padding:1rem;font-size:clamp(1.1rem,1.75vw,1.75rem);letter-spacing:-.03em;font-weight:500}
+.tiles a:hover span,.catalog-pages [aria-current]{background:var(--neon)}
+.features{gap:0}
+.features img{height:auto;aspect-ratio:1.65}
+.features article+article{background:#1634b3;color:white}
+.section-heading,.page-catalog .section-heading{max-width:none;text-align:left;margin-block:2.3rem;border-bottom:1px solid;padding-bottom:1rem}
+.section-heading p{max-width:60ch}
+.catalog-search{background:white;border-top:0;padding-top:0}
+.kicker,.fine-print,.shop-trail{font-family:'Courier New',monospace}
+.product-detail .price{background:var(--neon);padding:.4rem .8rem;display:inline-block;font:600 1rem 'Courier New',monospace;margin:0}
+@media(max-width:68rem){.mast-inner{min-height:0}.bag{background:none;color:inherit;padding:0}.fresh{grid-template-columns:50% 50%}.fresh-copy .button{gap:2rem}}
+@media(max-width:47rem){
+  .fresh{display:flex;flex-direction:column}
+  .print img{position:static;aspect-ratio:1.5;max-height:22rem;min-height:14rem}
+  .print small{font-size:.66rem}
+  .fresh-copy{padding:1.6rem 5% 1rem}
+  .fresh-copy h1{font-size:clamp(4.5rem,16vw,6rem)}
+  .fresh-copy .kicker{font-size:.7rem;margin-bottom:1.45rem}
+  .fresh-copy p:not(.kicker){margin:1.1rem 0}
+  .fresh-copy .button{width:100%;justify-content:space-between}
+  .fresh-copy nav{padding-top:1.3rem}
+  .tiles span{padding:.7rem;font-size:1.05rem}
+  .service a{font-size:.8rem}
+}

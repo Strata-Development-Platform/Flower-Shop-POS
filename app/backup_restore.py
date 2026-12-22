@@ -28,15 +28,15 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers cardpointe_test_accounts
                 addresses orders cardpointe_test_account_orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests order_intake_drafts gateway_payment_attempts gateway_card_display clover_card_display stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts order_card_corrections receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests order_intake_drafts gateway_payment_attempts gateway_card_display clover_card_display imported_order_cards stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts order_card_corrections receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_item_recipes proposal_images proposal_payments
                 proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
-                time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_sources storefront_reviews storefront_review_optouts storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
+                time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_punch_locations time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
     "catalog": ("Catalog and shortcuts", "Products, saved addresses, messages and product shortcuts.",
@@ -332,6 +332,8 @@ def restore_rows(db, archive, entry, details, staff_ids):
     # These additions have safe unknown defaults. Never synthesize phone labels,
     # cash received, or the gateway identity of an older website quote.
     additions = {
+        'gateway_card_display': {'brand'},
+        'clover_card_display': {'brand'},
         'catalog': {'recipe'},
         'order_items': {'recipe'},
         'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom', 'tax_exempt', 'tax_exempt_id'},
@@ -486,6 +488,9 @@ def restore(db, archive, manifest, categories, audit, actor):
     if "settings" in categories:
         db.execute("DELETE FROM terminal_print_jobs")
         db.execute("DELETE FROM terminal_print_devices")
+    suppressions = []
+    if "records" in categories and table_columns(db, "storefront_review_optouts"):
+        suppressions = db.execute("SELECT * FROM storefront_review_optouts").fetchall()
     staff_ids = {}
     email_needs_review = 0
     for category in categories:
@@ -509,6 +514,13 @@ def restore(db, archive, manifest, categories, audit, actor):
         if "storefront" in section:
             storefront.set_activation(db, False)
     if "records" in categories:
+        if table_columns(db, "storefront_review_optouts"):
+            db.executemany("INSERT OR IGNORE INTO storefront_review_optouts VALUES (?,?)", suppressions)
+        if table_columns(db, "storefront_reviews"):
+            db.execute("""UPDATE storefront_reviews SET state='restore hold', destination=''
+                       WHERE state IN ('waiting','scheduled','claimed')""")
+        if table_columns(db, "storefront_sources"):
+            db.execute("UPDATE storefront_sources SET consent=''")
         if table_columns(db, "storefront_codes"):
             db.execute("DELETE FROM storefront_codes")
         # A historical backup cannot prove whether a relay was sent afterwards.

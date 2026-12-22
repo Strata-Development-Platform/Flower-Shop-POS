@@ -1,0 +1,71 @@
+/* Still Life — an editorial studio with a portrait plate, fine rules and numbered collections. */
+:root {
+  --paper:#f8f4ee; --ink:#342022; --accent:#622631; --rule:#d2c1b8; --card:#efe7de; --field:#967575;
+  --foot:#2c171d; --foot-ink:#f3ece2; --face:'Baskerville','Times New Roman',serif; --measure:min(91%,86rem);
+  --tracking:-.048em; --linen:#efe7de;
+}
+.mast-inner {grid-template-areas:"brand primary tools"; grid-template-columns:auto 1fr auto; padding:1.45rem 0}
+.wordmark {font-weight:400; font-size:clamp(2.3rem,3.55vw,3.5rem); letter-spacing:-.07em}
+.wordmark i {color:#ae695e}
+.locality,.tools span {display:none}
+.primary {gap:clamp(1rem,1.9vw,2.25rem); font-size:.9rem}
+.tools {gap:.35rem}
+.primary button {font-size:inherit}
+.exhibit {background:var(--foot); color:var(--foot-ink)}
+.exhibit .wrap {display:grid; grid-template-columns:43% 1fr; gap:9%; align-items:center; padding:clamp(2rem,4.5vw,5rem) 5%}
+.exhibit figure {margin:0; position:relative}
+.exhibit img {width:100%; height:auto}
+.exhibit figcaption {position:absolute; right:calc(100% + .85rem); bottom:0; writing-mode:vertical-rl; transform:rotate(180deg); font-size:.66rem; letter-spacing:.13em; text-transform:uppercase}
+.exhibit .kicker {font-size:.67rem; font-weight:400; letter-spacing:.23em; color:#e6b9a9; margin-bottom:2.4rem}
+.exhibit h1 {font-size:clamp(4rem,8.1vw,8rem); margin-bottom:2rem; line-height:.9}
+.exhibit h1 em {color:#efc5b5}
+.exhibit p:not(.kicker) {max-width:34ch; line-height:1.65; font-size:clamp(1rem,1.25vw,1.17rem); margin:0 0 2.2rem}
+.exhibit .button {border:1px solid #dfc9b7; background:transparent; color:inherit; margin:0 1rem 1rem 0}
+.exhibit .button:hover,.exhibit .button:focus-visible {background:#efd4c4; color:#321c21}
+.exhibit .more,.exhibit .button {font-weight:400; font-size:.9rem}
+.exhibit .more {display:block; width:fit-content; border:0; text-decoration:underline}
+.kicker {font-weight:400}
+.section-lead {border-bottom:1px solid var(--rule); padding-bottom:1.1rem}
+.section-lead h2,.section-heading h1 {font-style:italic}
+.product-card img {aspect-ratio:4/5}
+.product-card h3 {letter-spacing:-.025em}
+.product-card p {font-size:.83rem; letter-spacing:.025em}
+.picks article:nth-child(even) {margin-top:4rem}
+.features {display:block}
+.features article {display:grid; grid-template-columns:60% 40%; align-items:center}
+.features article + article {grid-template-columns:40% 60%; margin-top:2rem; background:none; border-block:1px solid var(--rule)}
+.features img {max-height:none; min-height:23rem; object-position:35% center}
+.features article + article img {grid-area:1/2}
+.features .kicker {color:#753d40}
+.features .more,.section-lead a,.section-lead button {text-transform:uppercase; letter-spacing:.15em; font-size:.75rem; font-weight:500}
+.tiles {grid-template-columns:1fr 1fr; column-gap:4%; counter-reset:plate}
+.tiles a {display:flex; align-items:center; gap:1.25rem; border-bottom:1px solid var(--rule); padding-bottom:1.4rem; counter-increment:plate}
+.tiles a::before {content:"0" counter(plate); font:italic 1.2rem var(--face); color:#7e5554}
+.tiles span {flex:1; font-size:clamp(1.5rem,2.3vw,2.25rem)}
+.tiles img {width:22%}
+.service {border-top:1px solid var(--rule); padding-block:2rem}
+.service a {font-size:.95rem}
+.product-detail .kicker {border-bottom:1px solid var(--rule); padding-bottom:1rem}
+.page-collections .section-heading,.page-catalog .section-heading {border-block:1px solid var(--rule); max-width:none; padding:2rem 0}
+.page-collections .section-heading p {max-width:48rem; margin-inline:auto}
+@media(max-width:62rem) {
+  .exhibit .wrap {padding-inline:4% 0; gap:6%}
+  .tiles {grid-template-columns:1fr}
+  .tiles img {width:min(22%,7rem)}
+  .features article,.features article + article {grid-template-columns:1fr 1fr}
+}
+@media(max-width:50rem) {
+  .exhibit .wrap {display:flex; flex-direction:column-reverse; padding:2.5rem 0; text-align:center}
+  .exhibit h1 {font-size:clamp(3.8rem,14vw,5.5rem); margin-bottom:1.25rem}
+  .exhibit .kicker {margin-bottom:1.6rem}
+  .exhibit p:not(.kicker) {margin:0 auto 1.25rem}
+  .exhibit .button {margin:0 auto}
+  .exhibit a.more {display:none}
+  .exhibit figure {margin-top:1.8rem; width:min(86%,24rem)}
+  .exhibit figcaption {position:static; writing-mode:horizontal-tb; transform:none; margin-top:.8rem; font-size:.58rem}
+  .picks article:nth-child(even) {margin-top:1.75rem}
+  .features article {display:block}
+  .features img {min-height:0; aspect-ratio:1.35}
+  .tiles a {gap:1rem; padding-bottom:1rem}
+  .service a {font-size:.8rem}
+}

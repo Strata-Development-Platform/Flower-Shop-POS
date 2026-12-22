@@ -171,6 +171,7 @@ async function startStaffWorkspace() {
     if (!event.matches) setMenu(false);
   });
   $("#global-search").hidden = !mayOpen("search");
+  $("#q").placeholder = activeStaff.admin ? "Customer, order or card last 4" : "Search customers & orders";
   $("#shop-brand-home").dataset.tab = mayOpen("today") ? "today" : (Object.keys(tabPermissions).find(mayOpen) || "profile");
   $("#shop-brand-home").hidden = false;
   loadWorkspaceBrand();

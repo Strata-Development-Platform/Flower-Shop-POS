@@ -277,6 +277,15 @@ body[data-page="customer-detail"] .breadcrumbs strong { min-width:0; max-width:1
   body[data-page="customer-detail"] .workspace-controls { grid-column:1 / -1; grid-row:3; }
   body[data-page="customer-detail"] #display-settings { grid-column:3; }
 }
+.internal-card-heading {display:flex; align-items:baseline; gap:.45rem 1rem; flex-wrap:wrap; justify-content:space-between}
+.internal-card-heading h3 {margin:0}
+.internal-card + .internal-card {border-top:1px solid var(--line); margin-top:1rem; padding-top:1rem}
+.internal-card dl {display:flex; flex-wrap:wrap; gap:.75rem 1.5rem; margin:.6rem 0 0}
+.internal-card dl div {min-width:0; flex:1 1 9rem}
+.internal-card dl div:nth-child(2) {flex-basis:14rem}
+.internal-card dt {color:var(--dim); font-size:.85em}
+.internal-card dd {margin:.2rem 0 0; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+@media print {#internal-cards, .internal-card-audit {display:none !important}}
 .note { border-top:1px solid var(--line); padding:.48rem 0; }
 .note .who { color:var(--dim); font-size:.78rem; display:block; }
 .big { font-weight:700; }
@@ -363,7 +372,10 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .counter-payment h3 { margin:0; }
 .counter-payment label { display:grid; width:100%; gap:.25rem; }
 .counter-payment input,.counter-payment select { width:100%; }
-#p-waive-fee-field span { display:flex; align-items:center; gap:.5rem; }
+#p-waive-fee-field { width:100%; padding:0 .65rem; background:var(--soft); border:1px solid var(--line); border-radius:7px; }
+#p-waive-fee-field label { display:flex; align-items:center; gap:.55rem; min-height:44px; color:var(--fg); font-size:.94rem; font-weight:600; cursor:pointer; }
+#p-waive-fee-field label:has(:disabled) { color:var(--dim); cursor:default; }
+#p-waive-fee-help:not(:empty) { display:block; padding-bottom:.5rem; }
 #p-waive-fee { flex:none; width:1.15rem; height:1.15rem; min-height:0; margin:0; accent-color:var(--acc); }
 .counter-status { display:block; overflow-wrap:anywhere; }
 .counter-status:empty { display:none; }
@@ -692,6 +704,8 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .pill { color:#111 !important; background:none !important; }
 }
 .timeclock-fields { display: grid; gap: .75rem; margin-bottom: .75rem; }
+#install-timeclock-app { display:flex; align-items:center; justify-content:center; gap:.5rem;
+  min-height:44px; font-weight:600; color:var(--acc); border-color:var(--control-line); text-align:center; }
 .timeclock-fields label, .timeclock-form label { display: grid; gap: .25rem; }
 .timeclock-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .65rem; margin: .75rem 0; }
 .timeclock-form input, .timeclock-form select { max-width: 100%; }
@@ -918,3 +932,94 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .history-calendar-grid button { min-width:0; padding:.45rem .15rem; color:inherit; background:transparent; border:1px solid #b8c8bf }
 .history-calendar-grid button[aria-pressed="true"] { outline:2px solid currentColor; outline-offset:-2px }
 .history-calendar-grid b { display:inline-block; margin-left:.15em; padding:0 .35em; border-radius:1em; background:#285840; color:white; font-size:.75em }
+
+.website-marketing section {margin:14px 0;padding:16px;border:1px solid var(--line,#d5deda);border-radius:12px;overflow:auto}
+.website-marketing h5,.website-marketing h6 {margin:10px 0;font-size:1rem}
+.website-marketing table {width:100%;font-variant-numeric:tabular-nums}
+.website-marketing td,.website-marketing th {padding:.55rem;text-align:left;border-bottom:1px solid var(--line,#ddd)}
+.website-marketing textarea,.website-marketing [data-market-url] {width:100%}
+
+/* Compact admin timesheet. The full shift breakdown stays available on demand. */
+.clock-heading, .clock-heading nav, .week-navigation, .payroll-period > .bar {
+  display:flex; flex-wrap:wrap; gap:.65rem; align-items:center;
+}
+.clock-heading { justify-content:space-between; margin-bottom:1rem; }
+.clock-heading .page-heading { margin:0; }
+.clock-more { position:relative; }
+.clock-more summary, .clock-filters summary, .clock-details summary, .payroll-summary summary,
+.payroll-period summary { cursor:pointer; font-weight:650; color:var(--acc); padding:.5rem .25rem; }
+.clock-more > div { position:absolute; top:100%; right:0; min-width:12rem; padding:.55rem;
+  background:var(--panel); border:1px solid var(--line); border-radius:.65rem; display:grid; gap:.3rem;
+  z-index:5; box-shadow:0 .6rem 1.5rem #18312821; }
+.clock-panel { min-width:0; }
+.clock-filters:not([open]) { float:right; margin-left:1rem; }
+.week-navigation { margin-bottom:.8rem; }
+.week-navigation .sub { margin-left:auto; }
+.time-range-arrows { display:inline-grid; grid-template-columns:44px minmax(0,1fr) 44px; align-items:center;
+  gap:.55rem; width:min(100%,22rem); text-align:center; font-variant-numeric:tabular-nums; }
+.time-range-arrows strong { text-wrap:balance; }
+.time-range-arrows button { min-height:44px; font-size:1.45rem; padding:.25rem; line-height:1; }
+[data-terminal-sheet][aria-busy=true] .week-navigation button { opacity:.55; cursor:wait; }
+.clock-scroll { overflow:auto; max-height:65vh; border-radius:.6rem; border:1px solid var(--line); clear:both; }
+.clock-week { width:100%; min-width:46rem; border-spacing:0; border-collapse:separate;
+  font-variant-numeric:tabular-nums; text-align:center; white-space:nowrap; }
+.clock-week :is(td,th) { padding:.5rem .35rem; text-align:center; border-bottom:1px solid var(--line); }
+.clock-week th:first-child { text-align:left; white-space:normal; padding-inline:.8rem; width:19%;
+  position:sticky; left:0; background:var(--panel); min-width:7rem; }
+.clock-week thead th, .clock-week thead th:first-child { position:sticky; top:0; background:var(--nav); color:var(--nav-fg); z-index:2; padding-block:.75rem; }
+.clock-week thead th:first-child { z-index:3; }
+.clock-week td:nth-last-child(-n+2), .clock-week tfoot > tr > * { font-weight:700; color:var(--acc); background:var(--soft); }
+.clock-week small { white-space:normal; font-size:.75em; display:block; }
+.clock-week .clock-day { width:100%; background:transparent; border:1px solid transparent;
+  color:inherit; box-shadow:none; font-weight:500; padding:.4rem .18rem; min-height:2.4rem; font-variant-numeric:tabular-nums; }
+.clock-week .clock-day:hover { background:var(--hover); border-color:var(--control-line); }
+.clock-week .clock-issue { background:var(--warn); color:var(--warn-ink); }
+.clock-corrected, .clock-week .clock-corrected .clock-day, .clock-week td.clock-corrected { color:var(--bad); font-weight:700; }
+.clock-details { margin-top:.65rem; border-top:1px solid var(--line); padding-top:.35rem; }
+.clock-stamp { white-space:normal; overflow-wrap:anywhere; max-width:26rem; margin-block:.35rem; }
+.clock-week .clock-mobile:not(.clock-issue) { background:#edf6ff; }
+.clock-week .clock-mobile:not(.clock-corrected) .clock-day, .clock-punch-time { color:#12446d; font-weight:700; }
+.clock-location { display:flex; align-items:center; justify-content:center; gap:.22rem; min-height:2.15rem;
+  font-size:.8rem; font-weight:650; line-height:1.1; margin-top:.25rem; padding:.35rem .45rem; white-space:nowrap;
+  background:#d9ecff; color:#104571; border-color:#86b2da; }
+.clock-week .clock-location { margin:.12rem auto; }
+.clock-location.off-site { color:#793d00; background:#ffecd1; border-color:#d99952; }
+.clock-location:hover { text-decoration:underline; border-color:currentColor; }
+.clock-locations { width:min(31rem,calc(100% - 2rem)); max-height:90dvh; overflow:auto; background:var(--panel);
+  color:var(--fg); border:1px solid var(--line); border-radius:1rem; padding:1.15rem; overflow-wrap:anywhere; }
+.clock-locations::backdrop { background:#102d2880; }
+.clock-locations > .bar { justify-content:space-between; padding:0; }
+.clock-locations h3 { margin:.85rem 0 .45rem; font-size:1rem; }
+.clock-fix { padding:.8rem; margin-block:.65rem; background:#eff7ff; border-left:4px solid #377bab;
+  border-radius:.4rem; color:#173e5e; line-height:1.55; overflow-wrap:anywhere; }
+.clock-fix.off-site { border-color:#cb780d; background:#fff5e5; color:#6a3900; }
+.clock-fix .sub { font-variant-numeric:tabular-nums; color:inherit; }
+.clock-fix a { display:inline-block; font-weight:650; color:inherit; padding:.55rem 0 .2rem; }
+.payroll-period label { font-size:.9rem; color:var(--dim); }
+.payroll-period select { display:block; max-width:100%; color:var(--fg); }
+.payroll-tabs { margin-top:.85rem; }
+.payroll-tabs [aria-pressed=true] { background:var(--soft); color:var(--acc); border-color:var(--acc); }
+.payroll-summary .timeclock-table { overflow:auto; }
+.payroll-summary .grid { font-variant-numeric:tabular-nums; }
+.payroll-summary .grid > tbody > tr:last-child > td { background:var(--soft); font-weight:700; }
+.payroll-summary .grid :is(td,th):nth-child(n+2):nth-child(-n+6) { text-align:right; white-space:nowrap; }
+.payroll-actions { margin-block:.8rem; }
+.payroll-print-scope { display:none; }
+@media (max-width:720px) {
+  .clock-week { font-size:.9rem; }
+  .clock-heading nav { gap:.35rem; width:100%; justify-content:space-between; }
+  .clock-heading .bar button { padding:.6rem; }
+  .clock-filters:not([open]) { float:none; margin:0; }
+  .clock-more { position:static; }
+  .clock-heading { position:relative; }
+  .week-navigation .sub { margin:0; width:100%; }
+}
+@media print {
+  body:has(.payroll-summary) :is(#live-demo-notice,.sidebar,.workspace > :not(#view),.heading-actions,
+    .payroll-tabs,.payroll-actions,button,.payroll-period label,.payroll-period details,.workspace-menu) { display:none!important; }
+  .payroll-print-scope { display:block; }
+  body:has(.payroll-summary) :is(.pos-shell,.workspace,.payroll-summary,.timeclock-table,.panel) {
+    display:block; max-height:none; width:auto; overflow:visible; padding:.15rem; }
+  .payroll-summary .grid { font-size:9pt; }
+  .payroll-summary .grid tr { break-inside:avoid; }
+}

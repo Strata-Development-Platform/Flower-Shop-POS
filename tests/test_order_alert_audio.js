@@ -163,3 +163,37 @@ test('default announcement plays the packaged voice buffer while the document is
   assert.deepEqual(starts,[buffer]);
   assert.equal(ui.spoken.length,0);
 });
+
+test('both demo inboxes use browser speech and ignore a previous shop override',async()=>{
+  for(const first of ['web','wire']){
+    const ui=audio(),requests=[];
+    for(const key of ['order-alert','web-order-alert','order-alert-sound','order-audio-options','order-alert-test','web-ack']){
+      ui.nodes.set('#'+key,{});
+    }
+    ui.context.document={hidden:true,addEventListener(){}};
+    ui.context.window={addEventListener(){}};
+    ui.context.localStorage=new Map([['pos.order-sound.102','silent'],['pos.order-sound.demo.previous.102','silent']]);
+    ui.context.localStorage.getItem=key=>ui.context.localStorage.get(key);
+    ui.context.localStorage.setItem=(key,value)=>ui.context.localStorage.set(key,value);
+    ui.context.fetch=async url=>{requests.push(url);return {ok:false};};
+    ui.context.AudioContext.prototype.decodeAudioData=async value=>value;
+    const alerts=vm.runInContext('orderNotifications',ui.context);
+    const idle=()=>new Promise(()=>{});
+    alerts.start(102,1,idle,idle,null,'fresh');
+    await ui.context.enableFsnSound();
+    const prefs={alert_enabled:true,alert_sound:'youve-got-order',alert_volume:'loud',
+      alert_web_enabled:true,alert_wire_enabled:true};
+    const send={
+      web:()=>alerts.web({...prefs,rows:[{source:'request',key:'abc',status:'pending'}]}),
+      wire:()=>alerts.fsn({...prefs,environment:'development',alerts:[{order_id:'123',revision:1}]})
+    };
+    send[first]();
+    assert.equal(ui.spoken.length,1);
+    assert.equal(ui.spoken[0].text,"You've got a new order!");
+    assert.equal(ui.spoken[0].volume,.55);
+    send[first==='web'?'wire':'web']();
+    assert.equal(ui.spoken.length,1);
+    assert.deepEqual(requests,[]);
+    for(const key of ['#order-alert','#web-order-alert','#fsn-order-alert'])assert.equal(ui.nodes.get(key).hidden,false);
+  }
+});

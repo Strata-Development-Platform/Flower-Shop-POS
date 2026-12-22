@@ -2,6 +2,7 @@
 
 const byId = id => document.getElementById(id);
 const form = byId("sign-in");
+const demoDelivery = document.body?.hasAttribute?.("data-live-demo");
 const view = byId("driver-view");
 const dialog = byId("proof");
 const dayInput = byId("delivery-day");
@@ -41,10 +42,11 @@ function node(tag, text, cls) {
   return element;
 }
 
-function mapLink(address, origin) {
+function mapLink(address) {
   const link = node("a", "Directions", "link secondary");
-  link.href = "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(address.replace(/\n/g, ", "));
-  if (origin) link.href += "&origin=" + encodeURIComponent(origin);
+  // Let Maps resolve the phone's location when the driver opens the link.
+  link.href = "https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=" +
+    encodeURIComponent(address.replace(/\r?\n/g, ", "));
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
@@ -65,7 +67,8 @@ function routeButton(label, route, action, id) {
     if (action === "start" && !confirm("Are all listed orders loaded? Starting marks them Out for Delivery.")) return;
     button.disabled = true;
     try {
-      if (action === "map") return await openRouteMap(() => api("routes", body), route.location+" · "+route.name);
+      if (action === "map") return await openRouteMap(() => api("routes", body),
+        route.location+" · "+route.name, {fromCurrentLocation: true});
       await api("routes", body);
       message({claim:"Route reserved. Check the load before starting.", start:"Route started.",
         release:"Route released.", attempt:"Returned to dispatch.", ack:"Dispatch notified."}[action]);
@@ -152,7 +155,7 @@ function stopCard(stop) {
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
   const actions = node("div", "", "toolbar");
-  if (stop.address) actions.append(mapLink(stop.address, stop.started || stop.out_for_delivery || delivered ? null : stop.directions_origin));
+  if (stop.address) actions.append(mapLink(stop.address));
   if (delivered) {
     const source = stop.paper_id ? "paper/" + stop.paper_id : "order/" + stop.entity_id;
     for (const kind of ["photo", "signature"]) {
@@ -229,7 +232,7 @@ async function refreshStops({keepMessage = false} = {}) {
     if (request !== stopRequest) return;
     form.hidden = true;
     view.hidden = false;
-    if (!checkedSharingOnOpen && !document.hidden) {
+    if (!demoDelivery && !checkedSharingOnOpen && !document.hidden) {
       checkedSharingOnOpen = true;
       if (!window.sessionStorage?.getItem("driver-location-paused")) {
         locationEnabled = true;
@@ -354,8 +357,8 @@ function openProof(stop, mode = "order") {
   byId("paper-date").required = byId("paper-destination").required = paper;
   byId("proof-details").hidden = add;
   byId("proof-details").open = false;
-  byId("proof-photo-fields").hidden = add && stop.has_photo;
-  byId("signature-box").hidden = add && stop.has_signature;
+  byId("proof-photo-fields").hidden = demoDelivery || add && stop.has_photo;
+  byId("signature-box").hidden = demoDelivery || add && stop.has_signature;
   byId("proof-title").textContent = paper ? "Log paper-ticket delivery" : add ? "Add delivery proof" : "Mark delivered";
   byId("save-proof").textContent = paper ? "Save delivery" : add ? "Save proof" : "Mark delivered";
   byId("proof-stop").textContent = stop ?
@@ -371,6 +374,11 @@ function openProof(stop, mode = "order") {
   clearSignature();
   dialog.showModal();
   syncProofSave();
+  if (demoDelivery) {
+    byId("proof-enable-location").hidden = true;
+    byId("proof-location-status").textContent = "Sample stops use the destination pin, a demo photo and a simulated signature. Your location stays private.";
+    return;
+  }
   byId("proof-enable-location").hidden = false;
   byId("proof-enable-location").disabled = false;
   byId("proof-location-status").textContent = "Location is off. Enable sharing or save without a location.";
@@ -419,7 +427,9 @@ byId("complete").onsubmit = async event => {
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
     }
     let result;
-    if (byId("proof-enable-location").hidden) {
+    if (demoDelivery) {
+      result = await api(endpoint, data);
+    } else if (byId("proof-enable-location").hidden) {
       try {
         const key = await requireDeliveryLocation();
         result = await api(endpoint, {...data, location_share_key: key});

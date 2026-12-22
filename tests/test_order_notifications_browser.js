@@ -58,7 +58,10 @@ test("Shop settings preview and save only shared notification preferences withou
   assert.deepEqual(errors,[]);
 });
 
-test("an inactive POS tab plays the shared sound for each inbox",async t=>{
+for(const demo of [false,true])test("an inactive POS tab plays the shared sound for each inbox in "+(demo?"the demo":"a regular shop"),async t=>{
+  const recording="/static/new-order-received.wav";
+  const prefs=demo?{alert_sound:"youve-got-order",alert_enabled:true,alert_volume:"loud",
+                    alert_web_enabled:true,alert_wire_enabled:true}:{};
   const read=name=>fs.readFileSync("app/static/"+name,"utf8");
   const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
   let web=[],fsn=[];
@@ -67,12 +70,12 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
       res.setHeader("Content-Type","text/html");
       return res.end(markup+'<div id="nav-wire-services"><span data-wire-provider="fsn"></span></div>');
     }
-    if(req.url==="/static/new-order-received.wav"){
+    if(req.url===recording){
       res.setHeader("Content-Type","audio/wav");
-      return res.end(fs.readFileSync("app/static/new-order-received.wav"));
+      return res.end(fs.readFileSync("app"+recording));
     }
-    if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({environment:"production",enabled:true,alerts:fsn}));
-    if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({rows:web})),req.url.includes("wait=true")?1200:0);
+    if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({...prefs,environment:demo?"development":"production",enabled:true,alerts:fsn}));
+    if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({...prefs,rows:web})),req.url.includes("wait=true")?1200:0);
     res.writeHead(404).end();
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -84,16 +87,22 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.goto("http://127.0.0.1:"+server.address().port);
   await page.addScriptTag({content:`
     const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
-    const state={tab:"today"},activeStaff={staff_id:42,location:1};
+    const state={tab:"today"},activeStaff={staff_id:42,location:1,demo_generation:${demo?'"fresh"':"null"}};
     const mayOpen=()=>true,jget=async url=>(await fetch(url)).json();
     const started=[];
+    const speak=speechSynthesis.speak.bind(speechSynthesis);
+    speechSynthesis.speak=message=>{
+      started.push({background:document.hidden,running:fsnAudio.state,text:message.text,volume:message.volume});
+      speak(message);
+    };
     const start=AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start=function(...args){started.push({background:document.hidden,running:this.context.state});return start.apply(this,args);};
   `});
   for(const name of ["order-notifications.js","fsn-orders.js","web-orders.js"])await page.addScriptTag({content:read(name)});
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
-  await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
+  await page.waitForFunction(()=>fsnAudio?.state==="running");
+  if(!demo)await page.waitForFunction(()=>orderVoice?.duration>0);
   // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();
@@ -112,4 +121,12 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.waitForFunction(n=>started.length>n,{polling:100},before);
   assert.equal(await page.$eval("#fsn-order-alert",el=>el.checkVisibility()),true);
   assert.equal(await page.evaluate(()=>document.hidden),true);
+  if(demo){
+    const announcements=await page.evaluate(()=>started);
+    assert.equal(announcements.length,2);
+    for(const voice of announcements){
+      assert.equal(voice.text,"You've got a new order!");
+      assert.ok(voice.background && Math.abs(voice.volume-.55)<.001);
+    }
+  }
 });

@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
+    from . import customer_email, demo_customers, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from .request_payloads import json_object
 else:
-    import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
+    import customer_email, demo_customers, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from request_payloads import json_object
 
 POLL_SECONDS = 30
@@ -332,6 +332,10 @@ def create_pos_order(pos, db, row):
         "source": "clone", "employee": row["decision_name"], "ticket_printed": "No", "printed_on": "No",
         "selling_location_id": row["location_id"], "fulfillment_location_id": row["location_id"],
     }
+    if testing and getattr(pos, "LIVE_DEMO", False):
+        values.update(demo_customers.order_fields(db, email, values["billing_addr_raw"], values["shipping_addr_raw"]))
+        if values["customer_id"]:
+            values["guest_email_key"] = None
     values.update(order_amounts(details))
     db.execute(pos.INSERT_ORDER_SQL, [values.get(key) for key in pos.ORDER_COLS])
     for index, item in enumerate(details["items"], start=1):
@@ -460,12 +464,16 @@ def process_order(pos, client, lease):
             db.execute("UPDATE orders SET fsn_status='Delivered' WHERE entity_id=?", (row["entity_id"],))
             pos.audit(db, "fsn_orders", key, "delivery_confirmed", None, client.environment, actor="fsn")
         else:
-            eid = create_pos_order(pos, db, row) if status == "accepting" else None
-            db.execute("""UPDATE fsn_orders SET state=?,entity_id=?,in_inbox=0,error=NULL,attempts=0,retry_at=0
-                WHERE environment=? AND order_id=?""",
-                       ("accepted" if eid else "rejected", eid, client.environment, key))
-            pos.audit(db, "fsn_orders", key, "decision_confirmed", None, f"{client.environment}:{status}",
-                      actor=row["decision_actor"])
+            finish_decision(pos, db, row, status)
+
+
+def finish_decision(pos, db, row, status):
+    eid = create_pos_order(pos, db, row) if status == "accepting" else None
+    db.execute("""UPDATE fsn_orders SET state=?,entity_id=?,in_inbox=0,error=NULL,attempts=0,retry_at=0
+        WHERE environment=? AND order_id=?""",
+               ("accepted" if eid else "rejected", eid, row["environment"], row["order_id"]))
+    pos.audit(db, "fsn_orders", row["order_id"], "decision_confirmed", None, f"{row['environment']}:{status}",
+              actor=row["decision_actor"])
 
 
 def tick(pos):
@@ -541,6 +549,8 @@ def queue_delivery(db, eid, stamp=None, *, delivery_day=None, delivery_time=None
 
 
 def connection(pos):
+    if getattr(pos, "LIVE_DEMO", False):
+        return "development", True
     try:
         return fsn.active_environment(pos.get_db), fsn.enabled(pos.get_db) and not pos.DEMO_MODE
     except fsn.ConfigurationError:
@@ -563,10 +573,13 @@ def install(pos):
             summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()
             response["last_check"] = summary["last_check"] if summary else None
             response["error"] = summary["error"] if summary else None
-            try:
-                fsn.token_for_environment(environment, pos.get_db)
-            except fsn.ConfigurationError as exc:
-                response["error"] = str(exc)
+            if getattr(pos, "LIVE_DEMO", False):
+                response["demo"] = True
+            else:
+                try:
+                    fsn.token_for_environment(environment, pos.get_db)
+                except fsn.ConfigurationError as exc:
+                    response["error"] = str(exc)
             response["alerts"] = [dict(row) for row in db.execute("""SELECT order_id,revision FROM fsn_orders
                 WHERE environment=? AND state='pending' AND acknowledged_at IS NULL ORDER BY received_at LIMIT 100""",
                 (environment,))]
@@ -667,10 +680,12 @@ def install(pos):
         environment, enabled = connection(pos)
         if not enabled or body.get("environment") != environment:
             return error("The FSN connection changed. Reload the inbox.", 409)
-        try:
-            fsn.token_for_environment(environment, pos.get_db)
-        except fsn.ConfigurationError as exc:
-            return error(str(exc), 409)
+        simulated = getattr(pos, "LIVE_DEMO", False)
+        if not simulated:
+            try:
+                fsn.token_for_environment(environment, pos.get_db)
+            except fsn.ConfigurationError as exc:
+                return error(str(exc), 409)
         user = staff.CURRENT.get()
         if action == "accept" and user.location is None:
             return error("Select the location that will fill this order.", 409)
@@ -687,4 +702,8 @@ def install(pos):
                        ("accepting" if action == "accept" else "rejecting", pos.now_iso(), user.name, staff.actor(),
                         user.location, reason.strip() if action == "reject" else None, environment, order_id))
             pos.audit(db, "fsn_orders", order_id, "decision", None, f"{environment}:{action}")
+            if simulated:
+                updated = db.execute("SELECT * FROM fsn_orders WHERE environment=? AND order_id=?",
+                                     (environment, order_id)).fetchone()
+                finish_decision(pos, db, updated, updated["state"])
         return {"ok": True}

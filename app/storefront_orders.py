@@ -11,16 +11,17 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, order_intake, staff, inventory_reservations
+    from . import customer_email, demo_customers, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
-    from .storefront_pages import online_orderable
+    from .storefront_pages import online_orderable, price_choices
 else:
     import customer_email
+    import demo_customers
     import order_intake
     import staff
     import inventory_reservations
     from request_payloads import json_object
-    from storefront_pages import online_orderable
+    from storefront_pages import online_orderable, price_choices
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS storefront_requests (
@@ -121,11 +122,11 @@ def catalog_lines(items, published):
             raise CheckoutConflict("An arrangement in your cart is no longer offered here. Remove it and browse the latest flowers.")
         if index == -1:
             variant, price = "", product["price_cents"]
-        elif index < len(product["sizes"]):
-            size = product["sizes"][index]
-            variant, price = size["name"], int(size["price"].replace(".", ""))
         else:
-            raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
+            choice = next((row for row in price_choices(product) if row[0] == index), None)
+            if choice is None:
+                raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
+            _, variant, price = choice
         if variant != quoted_variant:
             raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
         if price is None or price != quoted:
@@ -142,11 +143,12 @@ def validate_stock(db, lines, *, exclude_hold=None):
         sku = line["sku"]
         quantities[sku] = quantities.get(sku, 0) + line["quantity"]
     for sku, quantity in quantities.items():
-        row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+        row = db.execute("SELECT stock_quantity,stock_status,disabled FROM catalog WHERE sku=?", (sku,)).fetchone()
         held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
             JOIN inventory_reservations r ON r.request_key=l.request_key
             WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, exclude_hold or "")).fetchone()[0]
-        if row is None or row["stock_quantity"] not in (None, -1) and quantity > row["stock_quantity"] - held:
+        if (row is None or row["disabled"] or row["stock_status"] == "out-of-stock" or
+                (row["stock_quantity"] not in (None, -1) and quantity > row["stock_quantity"] - held)):
             raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
 
 
@@ -249,7 +251,14 @@ def review(pos, key, action, reason=""):
                 "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
                            "recipe":line.get("recipe", ""),
                            "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
-        result = pos.insert_order(db, body, require_payment_type=False)
+        route = {}
+        if getattr(pos, "LIVE_DEMO", False) and info.get("demo"):
+            body["delivery_charge"] = info["delivery_charge"]
+            body["expected_total"] = f"{info['web_order_totals']['amount_cents'] / 100:.2f}"
+            fields = demo_customers.order_fields(db, info["email"], info["billing_address"], info["address"])
+            body["customer_id"] = fields["customer_id"]
+            route["estimated_round_trip_miles"] = fields["estimated_round_trip_miles"]
+        result = pos.insert_order(db, body, require_payment_type=False, **route)
         if isinstance(result, Response):
             db.rollback()
             return result
@@ -304,6 +313,12 @@ def install(pos, storefront):
     async def submit_website_order(request: Request):
         if not storefront.public_request(request):
             return Response(status_code=404)
+        if getattr(pos, "LIVE_DEMO", False):
+            if __package__:
+                from . import demo_checkout
+            else:
+                import demo_checkout
+            return await demo_checkout.checkout(pos, request)
         return fail("Online orders require payment. Refresh checkout to review and pay.", 410)
 
     @pos.app.get(base)

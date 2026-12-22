@@ -1,0 +1,13 @@
+<section class="coast">
+  <img src="{{ theme.asset_base }}citrus-coast.webp?theme={{ theme.id }}" fetchpriority="high" alt="A lemon-yellow bouquet in a blue and white pitcher on a Mediterranean terrace">
+  <div class="postcard">
+    <svg viewBox="0 0 100 46" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M32 33A18 18 0 0 1 68 33Z" fill="#ffcb43"/>
+      {% for a in [-90,-67.5,-45,-22.5,0,22.5,45,67.5,90] %}<path d="M50 10v-7" transform="rotate({{ a }} 50 33)"/>{% endfor %}
+      <path d="M8 36q7-4 14 0t14 0t14 0t14 0t14 0t14 0M14 42q6-3 12 0t12 0t12 0t12 0t12 0t12 0"/>
+    </svg>
+    <h1>Send some<br><em>sunshine.</em></h1>
+    <p>Bright bouquets with a little<br>of the Mediterranean in every stem.</p>
+    <a class="button" href="{{ urls.catalog }}">Shop the flowers <span aria-hidden="true">→</span></a>
+  </div>
+</section>

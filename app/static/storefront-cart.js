@@ -216,10 +216,44 @@
     });
   }
 
+  // Keep a short-lived source in this tab only. No referrer URLs or click identifiers.
+  const campaignKey = "flower-shop-source";
+  function campaignTags() {
+    try {
+      if (document.body?.dataset?.campaignTracking !== "on") return null;
+      const query = new URLSearchParams(location.search);
+      let source = query.get("utm_source"), medium = query.get("utm_medium");
+      if (query.has("gclid")) { source = "google"; medium = "cpc"; }
+      if (!source && document.referrer) {
+        const host = new URL(document.referrer).hostname;
+        if (host !== location.hostname && /^(www\.)?(google|bing)\.com$/.test(host)) {
+          source = host.includes("google") ? "google" : "bing";
+          medium = "organic";
+        }
+      }
+      if (["google/cpc","google/maps","google/organic","bing/organic","partner/referral",
+           "instagram/social","facebook/social"].includes(source + "/" + medium)) {
+        const tag = query.get("utm_campaign") || "";
+        const campaign = /^(brand|[a-z0-9-]{1,120}-(local|maps|delivery|partner))$/.test(tag) ? tag : "";
+        sessionStorage.setItem(campaignKey, JSON.stringify({source,medium,campaign,at:Date.now()}));
+      }
+      const saved = JSON.parse(sessionStorage.getItem(campaignKey) || "null");
+      if (saved && Date.now() - saved.at < 1800000)
+        return {source:saved.source, medium:saved.medium, campaign:saved.campaign};
+    } catch (_) { /* Storage is optional. */ }
+    return null;
+  }
+  const tags = campaignTags();
   const storageKey = "flower-shop-cart";
   const checkout = document.querySelector("[data-storefront-checkout]");
+  const generation = document.querySelector("[data-demo-generation]")?.dataset?.demoGeneration;
   let cart;
   try {
+    if (generation && sessionStorage.getItem("demo-generation") !== generation) {
+      sessionStorage.removeItem(storageKey);
+      sessionStorage.removeItem("demo-web-order");
+      sessionStorage.setItem("demo-generation", generation);
+    }
     cart = JSON.parse(sessionStorage.getItem(storageKey) || "[]");
     if (!Array.isArray(cart)) cart = [];
   } catch {
@@ -247,6 +281,15 @@
   };
 
   for (const form of document.querySelectorAll("[data-storefront-add]")) {
+    const selectedPrice = form.querySelector("[data-selected-price]");
+    if (selectedPrice && form.elements.size.addEventListener) {
+      const displayPrice = () => {
+        selectedPrice.textContent = form.elements.size.selectedOptions[0]?.textContent || "";
+      };
+      form.elements.size.addEventListener("change", displayPrice);
+      window.addEventListener("pageshow", displayPrice);
+      displayPrice();
+    }
     form.onsubmit = event => {
       event.preventDefault();
       const message = form.querySelector("[data-cart-message]");
@@ -324,7 +367,7 @@
     // Cart details remain usable when a product image is unavailable.
   }
   let online = null, estimateRevision = 0, estimateTimer, estimating = false;
-  let lastEstimateInput, quoted = false, deliveryRouteQuote = null;
+  let lastEstimateInput, quoted = false, deliveryRouteQuote = null, estimateCents;
 
   function addressFields(prefix) {
     return Object.fromEntries(["street", "unit", "city", "state", "postal", "country"].map(part =>
@@ -411,6 +454,7 @@
       const result = await checkoutLookup("/checkout/estimate", input);
       if (revision !== estimateRevision) return;
       deliveryRouteQuote = result.delivery_route_quote || null;
+      estimateCents = result.amount_cents;
       quoted = true;
       showEstimate(result);
     } catch (error) {
@@ -457,10 +501,15 @@
     payment.receipt(result).then(receipt => {
       const article = add(details, "article", undefined, "customer-receipt");
       add(article, "h2", receipt.shop);
-      add(article, "p", receipt.sandbox ? "SANDBOX TEST — no real payment collected." : "Website order receipt");
-      add(article, "p", receipt.status === "awaiting_acceptance"
-        ? "Payment approved — awaiting shop acceptance. The shop will reverse your payment if it declines your order."
-        : "Original payment recorded. Subsequent adjustments are not reflected here.");
+      if (result.demo) {
+        add(article, "p", "Fictional order · No payment collected");
+        add(details, "a", "Review in the demo POS", "button").href = "/pos?notification=web-orders";
+      } else {
+        add(article, "p", receipt.sandbox ? "SANDBOX TEST — no real payment collected." : "Website order receipt");
+        add(article, "p", receipt.status === "awaiting_acceptance"
+          ? "Payment approved — awaiting shop acceptance. The shop will reverse your payment if it declines your order."
+          : "Original payment recorded. Subsequent adjustments are not reflected here.");
+      }
       const info = add(article, "dl", undefined, "receipt-information");
       function field(parent, label, value) {
         if (!value) return;
@@ -502,12 +551,12 @@
       const totals = add(article, "dl", undefined, "receipt-totals");
       for (const [label, key] of [["Subtotal","subtotal_cents"],["Delivery","delivery_cents"],
         ...(receipt.wire_out ? [["Wire-Out service fee","wire_fee_cents"]] : []),
-        ["Card fee","fee_cents"],["Tax","tax_cents"],["Original card payment","amount_cents"]]) {
+        ["Card fee","fee_cents"],["Tax","tax_cents"],[result.demo ? "Order total" : "Original card payment","amount_cents"]]) {
         field(totals, label, dollars(receipt[key] ?? 0));
       }
       add(article, "p", "Questions about your order? " + (receipt.shop_phone || "Contact the shop."));
       notice.textContent = "";
-      print.disabled = email.disabled = false;
+      print.disabled = false;
       print.onclick = () => {
         const copy = article.cloneNode(true);
         copy.classList.add("receipt-print-copy");
@@ -520,6 +569,8 @@
         window.addEventListener("afterprint", cleanup, {once:true});
         try { window.print(); } catch (_) { cleanup(); }
       };
+      if (result.demo || !email) return;
+      email.disabled = false;
       email.onclick = async () => {
         email.disabled = true;
         notice.textContent = "Sending receipt…";
@@ -538,7 +589,12 @@
   function completePayment(result){
     finished=true;cart=[];
     showCount([]);
-    try{sessionStorage.removeItem(storageKey);}catch(_){}
+    try{sessionStorage.removeItem(storageKey); sessionStorage.removeItem(campaignKey);}catch(_){}
+    if(result.demo){
+      status.textContent = "Demo order " + result.reference + " is waiting for review in Web Orders. No payment was taken.";
+      showConfirmation(result, status.textContent);
+      return;
+    }
     if(["awaiting_acceptance","refund_review","rejected"].includes(result.status)){
       const message={
         awaiting_acceptance:"Payment approved. Your order is waiting for shop acceptance.",
@@ -616,7 +672,7 @@
     const recovering = hasPayment();
     submit.formNoValidate = recovering;
     submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted));
-    submit.textContent = recovering ? "Check original payment" : online?.sandbox ? "Checkout (sandbox test)" : "Checkout";
+    submit.textContent = recovering ? "Check original payment" : online?.demo ? "Place demo order" : online?.sandbox ? "Checkout (sandbox test)" : "Checkout";
     if (estimate) {
       estimate.hidden = !cart.length || finished || recovering;
       estimateButton.disabled = !estimateInput() || estimating || sending;
@@ -649,7 +705,8 @@
         if(result?.reference)completePayment(result);
         else { status.textContent="Previous quote released. Review a new payment."; resetEstimate(); }
       }else{
-        const result=await payment.pay(raw,online);
+        if (tags) raw.campaign_tags = tags;
+        const result = generation ? await payment.pay(raw, online, estimateCents) : await payment.pay(raw, online);
         if(result?.reference)completePayment(result);
         else status.textContent="Payment cancelled; no charge submitted.";
       }

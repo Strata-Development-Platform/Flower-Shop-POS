@@ -15,6 +15,14 @@ def monday(day):
     return day - timedelta(days=day.weekday())
 
 
+def week_links(first, today):
+    """Calendar dates keep a week seven local days wide across clock changes."""
+    previous, following = first - timedelta(days=7), first + timedelta(days=7)
+    return {"previous": previous.isoformat() if previous.year >= 1900 else None,
+            "next": following.isoformat() if following <= today else None,
+            "current": monday(today).isoformat()}
+
+
 def cards_in(db, worker, start, end, locations=None, schedule=None):
     params = [worker, end, start]
     scope = ''
@@ -71,7 +79,7 @@ def summaries(db, workers, first, last, zone, now, *, locations=None, schedule=N
             local_last = tc.local_time(end - 1, sched['zone']).date()
             # Saved dates take precedence over generated dates. Generating a preview
             # never creates or changes a payroll period.
-            saved = tc.rows(db, '''SELECT id,start_day,end_day,pay_day FROM time_periods
+            saved = tc.rows(db, f'''SELECT id,start_day,end_day,pay_day,{tc.PERIOD_LOCKED} AS locked FROM time_periods p
                 WHERE schedule=? AND start_day<=? AND end_day>=? ORDER BY start_day''',
                 (sid, local_last.isoformat(), local_first.isoformat()))
             selected = {(p['start_day'], p['end_day']): p for p in saved}

@@ -1,0 +1,16 @@
+{% set branch = locations | first | default(none) %}
+<section class="exhibit">
+  <div class="wrap">
+    <figure>
+      <img fetchpriority="high" width="1122" height="1402" src="{{ theme.asset_base }}still-life.webp?theme={{ theme.id }}" alt="Burgundy calla lilies and trailing amaranthus in a stoneware bowl">
+      <figcaption>01 &nbsp; / &nbsp; Calla lily, anthurium, amaranthus</figcaption>
+    </figure>
+    <div>
+      <p class="kicker">{{ shop.name }} &nbsp; / &nbsp; Floral studio</p>
+      <h1>Flowers<br><em>in season</em></h1>
+      <p>Loose stems, sculptural forms and a changing palette. Each arrangement is made to order in {{ branch.city if branch else "Orangeburg" }}.</p>
+      <a href="{{ urls.catalog }}" class="button">Explore the collection <span aria-hidden="true">⟶</span></a>
+      {% for page in pages if page.slug == 'weddings' %}<a href="{{ page.url }}" class="more">Weddings &amp; events</a>{% endfor %}
+    </div>
+  </div>
+</section>

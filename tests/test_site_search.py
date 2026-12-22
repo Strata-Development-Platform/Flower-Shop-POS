@@ -26,6 +26,36 @@ class SiteSearchTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_card_matches_are_distinct_from_text_and_scoped_to_visible_orders(self):
+        card = self.order()
+        text = self.order(card_message='Reference 0091')
+        hidden = self.order()
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("INSERT INTO imported_order_cards(entity_id,last_four,brand,expiry) VALUES(?,'0091','Visa','0629')",
+                           [(card,), (hidden,)])
+            db.execute("UPDATE orders SET selling_location_id=2 WHERE entity_id=?", (hidden,))
+        combined = self.search('0091')['orders']
+        self.assertEqual([r['entity_id'] for r in combined], [card, text])
+        self.assertTrue(combined[0]['card_match'])
+        self.assertNotIn('card_match', combined[1])
+        manager, _, _ = self.pos.add_staff('search-manager', [(1, 'manager')])
+        for url, key in (('/api/search', 'orders'), ('/api/orders', 'rows'), ('/api/orders/status-selection', 'rows')):
+            def lookup(q, client=self.owner, **params):
+                return client.get(url, params={'q': q, **params})
+            exact = lookup('CARD: 0091').json()
+            self.assertEqual([r['entity_id'] for r in exact[key]], [card])
+            self.assertEqual(exact.get('order_results', exact)['total'], 1)
+            self.assertEqual(lookup('card:0629').json()[key], [])
+            self.assertEqual(lookup('card:0091', manager).status_code, 403)
+            for bad in ('card:', 'card:091', 'card:00091', 'card:%091', 'card:００９１'):
+                self.assertEqual(lookup(bad).status_code, 400)
+            if url != '/api/search':
+                self.assertEqual(lookup('card:0091', date_to='1999-01-01').json()[key], [])
+            if url != '/api/orders/status-selection':
+                ordinary = lookup('0091', manager).json()[key]
+                self.assertEqual([r['entity_id'] for r in ordinary], [text])
+                self.assertNotIn('card_match', ordinary[0])
+
     def test_contains_matches_customer_profiles_and_associated_orders(self):
         eid = self.order()
         for text in ('bax', 'MAGNOLIA', 'avery@', 'river', 'Orangeburg', '29115', '803555'):
@@ -83,6 +113,25 @@ class SiteSearchTest(unittest.TestCase):
         self.assertEqual(first['orders'][0]['entity_id'], 2029)
         self.assertEqual(len(self.search('Paging', orders_page=2)['orders']), 10)
         self.assertEqual(self.search('Paging', orders_page=999)['order_results']['page'], 2)
+
+    def test_card_paging_deduplicates_shared_endings_and_text_matches(self):
+        with closing(self.main.get_rw()) as db, db:
+            for eid in range(2000, 2025):
+                db.execute("""INSERT INTO orders(entity_id,increment_id,source,selling_location_id,created_at)
+                              VALUES (?,?,'clone',1,'2026-11-19 12:00:00')""", (eid, f'0035-{eid}'))
+                if eid < 2021:
+                    db.execute("INSERT INTO imported_order_cards(entity_id,last_four) VALUES(?,'0035')", (eid,))
+        first = self.search('0035')
+        second = self.search('0035', orders_page=2)
+        self.assertEqual(first['order_results']['total'], 25)
+        self.assertEqual([r['entity_id'] for r in first['orders'] + second['orders']],
+                         list(range(2020, 1999, -1)) + [2024, 2023, 2022, 2021])
+        self.assertEqual([r['entity_id'] for r in self.search('card:0035', orders_page=2)['orders']], [2000])
+        page = self.owner.get('/api/orders', params={'q': 'card:0035', 'pageSize': 5, 'page': 5}).json()
+        self.assertEqual(page['total'], 21)
+        self.assertEqual([r['entity_id'] for r in page['rows']], [2000])
+        all_matches = self.owner.get('/api/orders/status-selection', params={'q': 'card:0035'}).json()
+        self.assertEqual({r['entity_id'] for r in all_matches['rows']}, set(range(2000, 2021)))
 
     def test_empty_input_validation_role_and_selling_location_are_enforced(self):
         eid = self.order()

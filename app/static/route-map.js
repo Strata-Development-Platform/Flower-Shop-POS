@@ -1,11 +1,12 @@
 "use strict";
 
 // Maps URLs allow three intermediate stops on mobile browsers and nine elsewhere.
-// Each subsequent section starts at the preceding section's destination.
-function routeMapLinks(origin, stops, limit) {
+// Dispatch previews chain sections. Driver links let Maps locate the phone on every tap.
+function routeMapLinks(start, stops, limit, fromCurrentLocation = false) {
   const links = [];
   for (let first=0; first<stops.length;) {
-    let end = Math.min(first+limit, stops.length), href, currentLocation=false;
+    let origin = fromCurrentLocation ? null : (first ? stops[first-1] : start);
+    let end = Math.min(first+limit, stops.length), href, currentLocation=fromCurrentLocation;
     while (end>first) {
       const params = new URLSearchParams({api:"1", travelmode:"driving"});
       if (origin) params.set("origin", origin);
@@ -24,13 +25,12 @@ function routeMapLinks(origin, stops, limit) {
     }
     if (end===first) throw Error("An address is too long for Google Maps. Check stop "+(first+1)+".");
     links.push({href, first:first+1, last:end, currentLocation});
-    origin = stops[end-1];
     first = end;
   }
   return links;
 }
 
-async function openRouteMap(load, name) {
+async function openRouteMap(load, name, {fromCurrentLocation = false} = {}) {
   // Reserve a tab during the click, before the road lookup. Keep usable links
   // in the POS if popups are blocked or the driver needs the next section.
   const tab = window.open("about:blank","_blank");
@@ -53,7 +53,8 @@ async function openRouteMap(load, name) {
     add(dialog,"h2",name+" · Google Maps");
     add(dialog,"p",plan.note+" The saved list stays unchanged.");
     const directions = (parent, stops) => {
-      const links=routeMapLinks(plan.origin,stops,mobile?4:10);
+      const linksFor = limit => routeMapLinks(plan.origin, stops, limit, fromCurrentLocation);
+      const links=linksFor(mobile?4:10);
       const link=(label,href)=>{
         const a=add(add(parent,"p",""),"a",label);
         a.href=href;
@@ -61,9 +62,11 @@ async function openRouteMap(load, name) {
         a.rel="noopener noreferrer";
       };
       if (links.length>1) {
-        add(parent,"p","Open each section in order. Each starts where the previous section ends.");
+        add(parent,"p",fromCurrentLocation
+          ? "Open each section in order. Google Maps uses your current location for each section."
+          : "Open each section in order. Each starts where the previous section ends.");
         if (mobile) {
-          const app=routeMapLinks(plan.origin,stops,10);
+          const app=linksFor(10);
           if (app.length===1) link("All stops in the Google Maps app",app[0].href);
         }
       }

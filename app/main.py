@@ -49,6 +49,7 @@ if __package__:
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
+    from . import timeclock_location
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import order_drafts
@@ -118,6 +119,7 @@ else:
     import location_api
     import timeclock
     import timeclock_api
+    import timeclock_location
     import wire_ledger
     import wire_out
     import phone_notifications
@@ -134,7 +136,8 @@ APP = Path(__file__).resolve().parent
 BUILD_REVISION = build_revision.packaged(APP) or build_revision.normalize(os.environ.get("POS_BUILD_REVISION"))
 CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
 DB = os.environ.get("POS_DB", str(APP.parent / "pos.sqlite"))
-DEMO_MODE = os.environ.get("POS_DEMO") == "1"
+LIVE_DEMO = os.environ.get("POS_DEMO") == "live"
+DEMO_MODE = LIVE_DEMO or os.environ.get("POS_DEMO") == "1"
 PRINTS = Path(os.environ.get("POS_PRINTS", str(Path(DB).resolve().parent / "print-archive")))
 HASH_FILE = Path(os.environ.get("POS_HASH", str(APP / "auth.key")))
 SECRET_FILE = Path(os.environ.get("POS_SECRET", str(APP / "secret.key")))
@@ -450,28 +453,59 @@ async def app_lifespan(_app):
         with _migration_lock:
             initialize_locations(DB)
     await run_in_threadpool(prepare_background_workers)
+    if LIVE_DEMO:
+        # Run only the local simulator. Real integration workers stay offline.
+        if __package__:
+            from . import demo_orders
+        else:
+            import demo_orders
+        pos = sys.modules[__name__]
+        jobs = await run_in_threadpool(demo_orders.start, pos)
+        arrivals = asyncio.create_task(demo_orders.run(pos, jobs))
+        try:
+            yield
+        finally:
+            arrivals.cancel()
+            await asyncio.gather(arrivals, return_exceptions=True)
+            await run_in_threadpool(CUSTOMER_DIRECTORY.close)
+            await run_in_threadpool(CUSTOMER_CONTACTS.close)
+        return
     async def printer_cleanup():
         while True:
             await run_in_threadpool(sweep_terminal_print_jobs)
             await asyncio.sleep(30)
 
+    async def clock_addresses():
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await run_in_threadpool(timeclock_location.retry_pending, sys.modules[__name__], int(time.time()))
+            except (sqlite3.Error, OSError, ValueError):
+                LOGGER.warning("Could not refresh pending timeclock addresses.")
+
     cleanup = asyncio.create_task(printer_cleanup())
+    address_worker = asyncio.create_task(clock_addresses())
     wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
     late_fee_worker = asyncio.create_task(late_fees.run(sys.modules[__name__]))
+    review_worker = asyncio.create_task(storefront.storefront_marketing.run(sys.modules[__name__]))
     email_worker = asyncio.create_task(statement_email.run(sys.modules[__name__]))
     try:
         yield
     finally:
         cleanup.cancel()
+        address_worker.cancel()
         wire_orders.cancel()
         phone_alerts.cancel()
         outbound_orders.cancel()
         late_fee_worker.cancel()
         email_worker.cancel()
+        review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        with suppress(asyncio.CancelledError):
+            await address_worker
         with suppress(asyncio.CancelledError):
             await wire_orders
         with suppress(asyncio.CancelledError):
@@ -482,6 +516,8 @@ async def app_lifespan(_app):
             await late_fee_worker
         with suppress(asyncio.CancelledError):
             await email_worker
+        with suppress(asyncio.CancelledError):
+            await review_worker
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -498,7 +534,9 @@ def database_access(*, check_demo):
         con.execute("BEGIN")
         marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-        return marked, row["value"] if row else None, not DEMO_MODE and storefront.live_enabled(con)
+        if DEMO_MODE and marked and demo.live_sample(con) != LIVE_DEMO:
+            return False, None, False
+        return marked, row["value"] if row else None, (LIVE_DEMO or not DEMO_MODE) and storefront.live_enabled(con)
 
 
 def request_on_lan(request):
@@ -522,9 +560,15 @@ _migration_lock = Lock()
 def initialize_locations(path):
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
+        if demo.marked(con) != DEMO_MODE or (DEMO_MODE and demo.live_sample(con) != LIVE_DEMO):
+            return
         db_schema.initialize(con)
         if DEMO_MODE:
-            demo.prepare(con)
+            if LIVE_DEMO:
+                con.executemany("INSERT OR IGNORE INTO delivery_log_codes VALUES (?,?)",
+                                [(uid, delivery_log.code_digest(SECRET, code)) for uid, code in demo.DRIVER_CODES.items()])
+            else:
+                demo.prepare(con)
             return
         owner_id = staff.seed_owner(con, INITIAL_PASSWORD_FILE, ARGON_HASH)
         if owner_id is not None:
@@ -586,7 +630,10 @@ async def enforce_access_mode(request: Request, call_next):
         return PlainTextResponse("Initialize the POS database before starting the service.", 503)
     if marked != DEMO_MODE:
         return PlainTextResponse("This database does not match the configured POS mode.", 503)
-    if DEMO_MODE:
+    if LIVE_DEMO:
+        if not demo.live_allowed(request.method, request.url.path):
+            return JSONResponse({"error": "This action is unavailable in the public demo."}, 403)
+    elif DEMO_MODE:
         if not demo.allowed(request.method, request.url.path):
             return JSONResponse({"error": "This public demo allows viewing sample records only."}, 403)
         if request.url.path.startswith("/print/") and request.query_params.get("format") == "original":
@@ -708,8 +755,12 @@ async def login_form(request: Request):
     user = staff.CURRENT.get()
     preview = request.query_params.get("theme")
     destination = staff_destination(request, request.query_params.get("next", ""))
-    if user and not (user.admin and preview in login_themes.THEMES):
+    switching = LIVE_DEMO and request.query_params.get("switch") == "1"
+    if user and not switching and not (user.admin and preview in login_themes.THEMES):
         return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else destination, 303)
+    if LIVE_DEMO:
+        template = (APP / "templates" / "demo-login.html").read_text(encoding="utf-8")
+        return account_page(demo.login_page(template, destination))
     if DEMO_MODE:
         return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
@@ -764,10 +815,35 @@ async def start_demo(request: Request):
         return Response(status_code=404)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return PlainTextResponse("Too many attempts. Try again later.", 429)
+    role = request.query_params.get("role", "staff")
+    # Keep the original quick-start URL for storefront order review. Admin
+    # sign-in always goes through the credential form and the POS verifier.
+    if LIVE_DEMO and role != "staff" and role not in demo.STANDALONE:
+        return PlainTextResponse("Choose a demo login.", 400)
+    return open_demo_role(request, role)
+
+
+def open_demo_role(request, role):
+    standalone = LIVE_DEMO and role in demo.STANDALONE
+    ttl = 3600 if LIVE_DEMO else demo.SESSION_TTL
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        token = staff.new_session(con, demo.visitor_id(con), demo.SESSION_TTL)
-    return set_session_cookie(RedirectResponse("/", 303), request, token, demo.SESSION_TTL)
+        if LIVE_DEMO:
+            if not demo.live_sample(con):
+                return Response(status_code=503)
+            con.execute("DELETE FROM staff_sessions WHERE digest=?", (staff.digest(request.cookies.get(COOKIE, "")),))
+        if not standalone:
+            identity = demo.pos_id(con, role) if LIVE_DEMO else demo.visitor_id(con)
+            token = staff.new_session(con, identity, ttl)
+    destination = staff_destination(request, request.query_params.get("next", "")) if LIVE_DEMO else "/"
+    response = RedirectResponse(demo.STANDALONE[role] if standalone else destination, 303)
+    if LIVE_DEMO:
+        response.delete_cookie(delivery_log.COOKIE, path=delivery_log.ROOT, secure=True)
+        response.delete_cookie("__Secure-timeclock", path="/timeclock", secure=True)
+    if standalone:
+        response.delete_cookie(COOKIE)
+        return response
+    return set_session_cookie(response, request, token, ttl)
 
 
 @app.post("/login")
@@ -777,7 +853,14 @@ async def login(request: Request):
         return RedirectResponse(NETWORK_SETUP_PATH, 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429, next_url=destination)
-    session = await run_in_threadpool(login_staff, await credential_form(request))
+    form = await credential_form(request)
+    if LIVE_DEMO:
+        verified = await run_in_threadpool(verify_staff_credentials, form.get("username"), form.get("password"))
+        for role, (uid, *_) in demo.POS_USERS.items():
+            if verified and verified["id"] == uid:
+                return open_demo_role(request, role)
+        return PlainTextResponse("Choose a demo POS login.", 401)
+    session = await run_in_threadpool(login_staff, form)
     if not session:
         await asyncio.sleep(1.5)
         return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401, next_url=destination)
@@ -861,13 +944,18 @@ async def logout(request: Request):
 
 
 # ------------------------------------------------------------- read APIs ----
+@app.exception_handler(site_search.CardSearchError)
+async def invalid_card_search(request: Request, exc: site_search.CardSearchError):
+    return JSONResponse({"error": str(exc)}, exc.status)
+
+
 @app.get("/api/orders")
 async def api_orders(request: Request):
     redir = await guard(request)
     return redir or await run_in_threadpool(order_list, request.query_params)
 
 
-def order_list_query(p):
+def order_list_query(con, p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, "
            f"{order_intake.EFFECTIVE_TYPE_SQL} AS order_type, employee, designer, "
@@ -904,11 +992,35 @@ def order_list_query(p):
     if p.get("date_to"):
         sql += " AND created_at < date(?, '+1 day')"
         args.append(p["date_to"])
-    if p.get("q"):
+    cards, only = site_search.card_filter(con, staff.CURRENT.get(), p.get("q"))
+    terms = []
+    if p.get("q") and not only:
         like = f"%{p['q']}%"
-        sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?)"
-        args += [like, like, like, like, like]
-    return sql, args
+        terms.append("increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?")
+        args.extend([like] * 5)
+    if cards or only:
+        terms.append("entity_id IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(sorted(cards)))
+    if terms:
+        sql += " AND (" + " OR ".join(terms) + ")"
+    if p.get("payment_review") == "missing":
+        # Narrow by store and the other search criteria before checking balances.
+        # A saved tender label by itself does not establish that money changed hands.
+        candidates = [row["entity_id"] for row in con.execute(sql + """
+            AND source='clone' AND (payment_method IN ('cash','check','credit_card') OR payment_method GLOB 'custom-*')
+            AND coalesce(is_draft,0)=0 AND coalesce(total_paid,0)=0 AND coalesce(total_refunded,0)=0
+            AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM quick_ticket_entries q WHERE q.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_collections c WHERE c.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.entity_id=orders.entity_id)
+        """, args)]
+        entries = financials.OrderLedger(con, entity_ids=candidates).entries if candidates else {}
+        matches = [eid for eid in candidates if (entry := entries[eid])["kind"] == "Invoice"
+                   and entry["included"] and not entry["house"] and not entry["flags"]
+                   and entry["paid"] == 0 and (entry["due"] or 0) > 0]
+        sql += " AND entity_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(matches))
+    return sql, args, cards
 
 
 def order_status_revision(status, detail_status, version, delivery_recorded=False):
@@ -926,7 +1038,6 @@ def add_status_revision(row):
 
 
 def order_list(p):
-    sql, args = order_list_query(p)
     sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
                 "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
                 "recipient": "shipping_name COLLATE NOCASE",
@@ -943,6 +1054,7 @@ def order_list(p):
     try:
         con.execute("BEGIN")
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        sql, args, cards = order_list_query(con, p)
         total = con.execute("SELECT COUNT(*) FROM orders WHERE 1=1" + sql[sql.index("WHERE 1=1") + len("WHERE 1=1"):], args).fetchone()[0]
         offset = (page - 1) * size
         rows = [] if offset >= total else [dict(r) for r in con.execute(
@@ -954,6 +1066,8 @@ def order_list(p):
         states = wire_out.list_states(con, [row["entity_id"] for row in rows])
         for row in rows:
             add_status_revision(row)
+            if row["entity_id"] in cards:
+                row["card_match"] = True
             row["wire_out_status"] = states.get(row["entity_id"])
     finally:
         con.close()
@@ -972,10 +1086,10 @@ async def order_status_selection(request: Request):
 
 def matching_order_status_selection(params):
     # Use the exact list filters and exclusions; pagination never narrows "all".
-    sql, args = order_list_query(params)
     with closing(get_db()) as con:
         con.execute("BEGIN")
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        sql, args, _ = order_list_query(con, params)
         rows = [dict(row) for row in con.execute(
             sql + " ORDER BY entity_id LIMIT ?", (*args, BULK_ORDER_LIMIT + 1))]
         if len(rows) > BULK_ORDER_LIMIT:
@@ -1763,6 +1877,7 @@ async def print_view(eid: int, view: str, request: Request):
             return JSONResponse({"error": "A receipt requires a posted order or account payment."}, 409)
         with closing(get_db()) as con:
             settings = read_settings(con, branding=True, location=order["selling_location_id"] or 1)
+            settings["review_qr_url"] = storefront.storefront_marketing.receipt_url(con, order)
         return HTMLResponse(receipt_printing.browser_receipt(settings, order=order),
                             headers={"Cache-Control": "private, no-store"})
     if view not in _PRINT_VIEWS:
@@ -1923,6 +2038,7 @@ def dispatch_receipt(eid, kind):
             (eid,),
         ).fetchone() is not None
         logo = shop_branding.read_logo(con)
+        settings["review_qr_url"] = storefront.storefront_marketing.receipt_url(con, order)
         payload = receipt_printing.format_receipt(printer, settings, order, copy=kind == "copy", cash_drawer=cash,
                                                  logo=logo["data"] if logo else None)
         if checkout:
@@ -1993,7 +2109,12 @@ async def index(request: Request):
     if redir:
         return redir
     page = with_credits((APP / "static" / "index.html").read_text(encoding="utf-8"))
-    if DEMO_MODE:
+    if LIVE_DEMO:
+        page = page.replace('data-page="today">', 'data-page="today"><p class="bar" id="live-demo-notice" role="status">'
+                            'Demo · Resets hourly · <a href="/login?switch=1">Switch role</a> · '
+                            '<a href="/delivery-log">Driver app</a> · <a href="/timeclock">Timeclock</a> · '
+                            '<a href="/">View storefront</a></p>', 1)
+    elif DEMO_MODE:
         page = page.replace('data-page="today">', 'data-page="today"><p class="bar" role="status">Public demo · Fictional data · Read-only</p>', 1)
     background = None
     if request.method == "GET" and staff.authorized(staff.CURRENT.get(), "company_receivables"):
@@ -3421,6 +3542,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                       str(order_pricing.amount(body.get('delivery_charge'), 'Delivery charge')))
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
+            if (not DEMO_MODE and not is_marked_test and gateway_environment == "production"
+                    and not draft and (web_reviewer is not None or body.get("pos_review_consent"))):
+                storefront.storefront_marketing.on_sale(con, result["entity_id"], request_key, body, web_reviewer is not None)
             if request_key:
                 if web_reviewer is not None:
                     con.execute("INSERT INTO web_order_decisions VALUES(?,?,?,?,?,?,?,?)",
@@ -3474,6 +3598,14 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     charge = body.get("charge_to_house_account", False)
     payment = body.get("payment") or {}
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
+    # Legacy clients can classify an unpaid cash/check ticket without submitting
+    # payment fields. Take Order submits those fields even when left empty.
+    label_only = (payment_method in ("cash", "check")
+                  and not {"payment", "amount_paid", "cash_received", "order_draft_revision"}.intersection(body))
+    if (require_payment_type and paper_entry is None and not require_full_payment
+            and not label_only and payment_method not in (payment_types.HOUSE, payment_types.COD, payment_types.WRITE_OFF)
+            and (priced.payment_total is None or priced.payment_total <= order_pricing.ZERO)):
+        return JSONResponse({"error": "Enter a payment amount greater than zero or choose Use full balance."}, 400)
     payment_label = payment_types.label(con, payment_method)
     write_off = payment_method == payment_types.WRITE_OFF
     if write_off and (charge or require_full_payment or paper_entry is not None or gateway_context is not None or
@@ -4269,6 +4401,11 @@ async def api_settings_get(request: Request):
                        "receipt_mode", "tax_rate", "tax_delivery",
                        "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"}
             effective = read_settings(con, location=branch_id(), register=user.register)
+            if not DEMO_MODE and storefront.live_enabled(con):
+                data = storefront.storefront_marketing.published(con)
+                if storefront.storefront_marketing.branch(data, branch_id()):
+                    visible.add("review_channels")
+                    effective["review_channels"] = ",".join(k for k in ("email", "sms") if data["shop"].get("review_" + k))
             return [{"key": key, "value": effective.get(key, SETTING_DEFAULTS.get(key, ("",))[0])}
                     for key in sorted(visible)] + [
                         {"key": "delivery_routing_configured", "value": "1" if google_keys.source(GOOGLE_KEYS_DIR, "routes") != "missing" else "0"},
@@ -4312,6 +4449,11 @@ async def api_settings_set(request: Request):
     if redir:
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
+    if LIVE_DEMO:
+        protected = {network_access.KEY, fsn.SETTING, fsn.ENVIRONMENT_SETTING, wire_out.LIVE_SETTING,
+                     "auto_email_receipts", *smtp_relay.SETTINGS}
+        if body.keys() & protected:
+            return JSONResponse({"error": "Network access and external services stay off in this demo."}, 403)
     try:
         if "payment_settings_provider" in body and body["payment_settings_provider"] not in ("cardpointe", "stripe", "external", "clover"):
             raise ValueError("Choose an available payment processor.")
@@ -5764,7 +5906,7 @@ def delivery_schedule(p):
     try:
         con.create_function("pos_date", 1, financials.date_text, deterministic=True)
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
-        selectable = counter_view and user.allows("orders") and not DEMO_MODE
+        selectable = counter_view and user.allows("orders") and (LIVE_DEMO or not DEMO_MODE)
         selection_columns = f""", status AS stored_status, orders.detail_status AS stored_detail_status,
             coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id,
             ({TODAY_ORDER_SQL}) AS editable_order,

@@ -22,7 +22,7 @@ let browser, rendered;
 function renderCheckout() {
   const code = `
 import json
-from app import storefront_pages
+from app import demo, storefront_pages, storefront_themes
 from src.validate_storefront_theme import sample
 
 data = sample()
@@ -52,7 +52,15 @@ data["products"] += [
 ]
 data["checkout_addon_products"] = ["unchecked-extra"]
 rose["addon_products"] = ["unchecked-extra"]
+def demo_page(key, path):
+    bar = demo.theme_bar(storefront_themes.DEMO_THEMES, key, "", "", "fixture")[1]
+    return storefront_pages.render(data, path, design=key, demo_bar=bar)[0]
+
 print(json.dumps({
+    "designs": {key: {"checkout": demo_page(key, "/checkout/"), "css": demo_page(key, "/assets/theme.css")}
+                for key, label in storefront_themes.DEMO_THEMES},
+    "demo": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True,
+        demo_bar='<div class="shop-demo" data-demo-generation="fixture"></div>')[0],
     "garden": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True)[0],
     "virginia-heritage": storefront_pages.render(data, "/checkout/", design="virginia-heritage")[0],
     "css": storefront_pages.render(data, "/assets/site.css", design="garden", builtin_only=True)[0],
@@ -82,14 +90,20 @@ function quoteFor(input) {
     ...(delivery_cents ? {delivery_route_quote: "fixture-delivery-route"} : {})};
 }
 
-async function fixture(t, {design = "garden", cart = legacyCart, pending = false,
+async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pending = false,
   viewport = {width: 1440, height: 900}} = {}) {
   const context = await browser.newContext({viewport});
   t.after(() => context.close());
-  const estimates = [], unexpected = [], errors = [];
+  const estimates = [], unexpected = [], errors = [], submitted = [];
   let holdNext;
-  await context.addInitScript(({cart, pending}) => {
+  await context.addInitScript(({cart, pending, design}) => {
+    // Seed the demo once so the real cart and saved form survive theme navigation.
+    if (design === "demo" && sessionStorage.getItem("demo-generation") === "fixture") return;
     sessionStorage.setItem("flower-shop-cart", JSON.stringify(cart));
+    if (design === "demo") {
+      sessionStorage.setItem("demo-generation", "fixture");
+      return;
+    }
     const state = window.checkoutTest = {pending, payments: [], recoveries: 0, holdPayment: false};
     window.POSStorefrontPayment = Object.freeze({
       context: async () => ({enabled: true, sandbox: true, site: "fixture-uat", locations: [{id: 42, name: "Test shop"}]}),
@@ -101,7 +115,7 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
         return {cancelled: true};
       },
     });
-  }, {cart, pending});
+  }, {cart, pending, design});
   await context.route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) {
@@ -109,6 +123,35 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
       return route.abort();
     }
     const send = (contentType, body, status = 200) => route.fulfill({status, contentType, body});
+    if (design === "demo") {
+      if (demoTheme && url.pathname === "/checkout/" && request.method() === "GET") {
+        const key = url.searchParams.get("theme") || demoTheme;
+        return send("text/html", rendered.designs[key].checkout);
+      }
+      if (demoTheme && url.pathname === "/assets/theme.css") {
+        return send("text/css", rendered.designs[url.searchParams.get("theme")].css);
+      }
+      if (url.pathname === "/static/live-demo-checkout.js" || url.pathname === "/static/live-demo.css") {
+        return send(url.pathname.endsWith(".css") ? "text/css" : "text/javascript",
+          readFileSync(path.join(root, "app", url.pathname), "utf8"));
+      }
+      if (url.pathname === "/checkout/payment/context") return send("application/json", JSON.stringify({
+        enabled: true, demo: true, generation: "fixture", locations: [{id: 1}], today: "2026-11-30",
+        messages: ["Happy birthday!"], sample: {name: "Jules Parker", email: "sender@example.invalid",
+          phone: "803-555-0102", billing_street: "1 Example Street", billing_city: "Bellflower",
+          billing_state: "SC", billing_postal: "00000", instructions: "Fictional order."},
+      }));
+      if (url.pathname === "/checkout/" && request.method() === "POST") {
+        const order = request.postDataJSON();
+        submitted.push(order);
+        return send("application/json", JSON.stringify({status: "awaiting_acceptance", demo: true, reference: "DEMO",
+          receipt: {...quoteFor(order), shop: "Bellflower", ordered: "2026-11-30T12:00:00", items: []}}));
+      }
+      if (["/assets/storefront-payment.js", "/assets/cardpointe-tokenizer.js"].includes(url.pathname)) {
+        unexpected.push(request.url());
+        return route.abort();
+      }
+    }
     if (url.pathname === "/checkout/") return send("text/html", rendered[design]);
     if (url.pathname === "/assets/site.css") return send("text/css", rendered.css);
     if (url.pathname === "/assets/theme.css") return send("text/css", rendered.theme_css);
@@ -142,7 +185,7 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
   } else {
     await page.waitForFunction(() => !document.querySelector('[data-storefront-checkout] button[type="submit"]')?.disabled);
   }
-  return {page, estimates, pauseNextEstimate: () => new Promise(resolve => { holdNext = resolve; }),
+  return {page, estimates, submitted, pauseNextEstimate: () => new Promise(resolve => { holdNext = resolve; }),
     assertClean() { assert.deepEqual(errors, []); assert.deepEqual(unexpected, []); }};
 }
 
@@ -320,4 +363,69 @@ test("an unresolved payment locks checkout add-ons until the original reference 
   assert.equal(await page.evaluate(() => window.checkoutTest.recoveries), 1);
   assert.deepEqual(await page.evaluate(() => window.checkoutTest.payments), []);
   f.assertClean();
+});
+
+
+test("a demo checkout submits a fictional cart without loading a payment gateway", options, async t => {
+  const {page, submitted, assertClean} = await fixture(t, {design: "demo"});
+  assert.equal(await page.locator('[name="email"]').inputValue(), "sender@example.invalid");
+  assert.equal(await page.locator('[name="email"]').isEditable(), false);
+  await page.locator('select[name="message"]').selectOption("Happy birthday!");
+  await page.getByRole("button", {name: "Place demo order"}).click();
+  await page.getByRole("link", {name: "Review in the demo POS"}).waitFor();
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].message, "Happy birthday!");
+  assert.equal(submitted[0].generation, "fixture");
+  assert.equal(submitted[0].amount_cents, quoteFor(submitted[0]).amount_cents);
+  assert.equal(submitted[0].email, undefined);
+  assert.equal(await page.locator("[data-email-receipt]").isVisible(), false);
+  assert.equal(await cartOf(page), null);
+  assertClean();
+});
+
+test("cycling demo designs keeps the cart, chosen add-on and card message", options, async t => {
+  const keys = Object.keys(rendered.designs);
+  const {page, assertClean, submitted} = await fixture(t, {design: "demo", demoTheme: keys[0]});
+  const addon = page.locator('[data-checkout-addon][data-product="balloons"]');
+  await addon.locator('[name="size"]').selectOption("0");
+  await addon.locator('button[type="submit"]').click();
+  await page.locator('select[name="message"]').selectOption("Happy birthday!");
+  const items = await cartOf(page);
+  assert.equal(items[1].variant, "Trio");
+  for (const key of [...keys.slice(1), keys[0]]) {
+    await page.getByRole("link", {name: "Next theme"}).click();
+    await page.locator(`body[data-storefront-design="${key}"]`).waitFor();
+    await page.locator('select[name="message"]').waitFor();
+    assert.equal(await page.locator('select[name="message"]').inputValue(), "Happy birthday!");
+    assert.deepEqual(await cartOf(page), items);
+    assert.equal(await page.getByRole("link", {name: "Shopping cart, 3 items"}).isVisible(), true);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  }
+  assert.equal(submitted.length, 0);
+  assertClean();
+});
+
+test("each demo design keeps the menu, cart and fictional checkout usable on phones", options, async t => {
+  for (const demoTheme of Object.keys(rendered.designs)) {
+    await t.test(demoTheme, async t => {
+      const {page, submitted, assertClean} = await fixture(t, {
+        design: "demo", demoTheme, viewport: {width: 390, height: 844},
+      });
+      assert.equal(await page.locator("body").getAttribute("data-storefront-design"), demoTheme);
+      assert.equal(await page.getByRole("link", {name: "Shopping cart, 2 items"}).isVisible(), true);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      await page.getByRole("button", {name: "Menu", exact: true}).click();
+      await page.getByRole("navigation", {name: "Shop by occasion"}).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", {name: "Search", exact: true}).click();
+      await page.getByRole("searchbox", {name: "Search the shop"}).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", {name: "Place demo order"}).click();
+      await page.getByRole("link", {name: "Review in the demo POS"}).waitFor();
+      assert.equal(submitted.length, 1);
+      assert.equal(submitted[0].generation, "fixture");
+      assert.equal(await cartOf(page), null);
+      assertClean();
+    });
+  }
 });

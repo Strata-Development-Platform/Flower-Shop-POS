@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import staff, timeclock as tc
-    from . import timeclock_sheet as sheet, timeclock_grid, timeclock_review
+    from . import timeclock_sheet as sheet, timeclock_grid, timeclock_review, timeclock_location
     from .request_payloads import json_object
 else:
     import staff
@@ -20,6 +20,7 @@ else:
     import timeclock_sheet as sheet
     import timeclock_grid
     import timeclock_review
+    import timeclock_location
     from request_payloads import json_object
 
 MAX_ATTEMPTS = 8
@@ -27,9 +28,9 @@ AUTH_SECONDS = 90
 
 
 @contextmanager
-def transaction(pos):
-    with closing(pos.get_rw()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+def transaction(pos, *, read_only=False):
+    with closing(pos.get_db() if read_only else pos.get_rw()) as db, db:
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
 
@@ -286,7 +287,7 @@ def apply_correction(db, actor, worker, location, changes, now, card=None):
     return result["id"]
 
 
-def dashboard(db, user, filters, now, *, weekly=False):
+def dashboard(pos, db, user, filters, now, *, weekly=False):
     if weekly:
         # Comparison totals always include all punches, not an approval-status subset.
         filters = {key: value for key, value in filters.items() if key not in ('period', 'review')}
@@ -319,7 +320,9 @@ def dashboard(db, user, filters, now, *, weekly=False):
     schedule = next((item for item in schedules if item["id"] == sid), None)
     if sid is not None and not schedule:
         raise tc.TimeError("Choose an available pay schedule.", 403)
-    periods = tc.rows(db, """SELECT p.*,EXISTS(SELECT 1 FROM time_exports e WHERE e.period=p.id) AS has_export
+    periods = tc.rows(db, f"""SELECT p.*,{tc.PERIOD_LOCKED} AS locked,
+        EXISTS(SELECT 1 FROM payroll_runs r WHERE r.period=p.id) AS has_payroll,
+        EXISTS(SELECT 1 FROM time_exports e WHERE e.period=p.id) AS has_export
         FROM time_periods p WHERE p.schedule=? ORDER BY p.start_day DESC""", (sid,)) if sid else []
     tz = schedule["zone"] if schedule else staff.location_settings(db, selection).get("timeclock_zone", "UTC")
     display_zone = staff.location_time_zone(db, selection if type(selection) is int else user.location)
@@ -382,8 +385,15 @@ def dashboard(db, user, filters, now, *, weekly=False):
     def matches(item):
         kind = worker_types.get(item['worker']) if weekly else item.get('relationship')
         return (not worker or item["worker"] == worker) and (not relationship or kind == relationship)
-    related = {item["worker"] for item in workers if matches(item) and (sid is None or item["schedule"] == sid)}
+    related = {item["worker"] for item in workers if matches(item) and item["active"] and item["enabled"]
+               and (sid is None or item["schedule"] == sid)}
     cards = [card_view(db, item, now, start, end, clip=weekly) for item in cards if matches(item)]
+    pins = {}
+    for card in cards:
+        card["locked"] = tc.closed_overlap(db, tc.get_schedule(db, card["schedule"]),
+                                           card["started"], card["ended"] or now + 1)
+        if user.admin:
+            card["punch_locations"] = timeclock_location.review_stamps(pos, db, card, pins)
     if weekly:
         related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
@@ -410,14 +420,15 @@ def dashboard(db, user, filters, now, *, weekly=False):
                                [item for item in workers if item["worker"] in related])
     comparison = timeclock_review.summaries(db, [item for item in workers if item['worker'] in related],
         first.isoformat(), last.isoformat(), tz, now, locations=allowed, schedule=sid) if weekly else []
+    links = timeclock_review.week_links(first, today)
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
-            "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly),
+            "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly and user.admin),
+            "week_grid": grid[0] if weekly else None,
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat(), scoped=True) if weekly else '',
-            "current_week": timeclock_review.monday(today).isoformat(),
+            "current_week": links["current"],
             "today": today_text,
-            "previous_week": (first - timedelta(days=7)).isoformat(),
-            "next_week": (first + timedelta(days=7)).isoformat() if first + timedelta(days=7) <= today else None,
+            "previous_week": links["previous"], "next_week": links["next"],
             "location": selection, "locations": locations, "workers": workers,
             "schedules": schedules, "schedule": sid, "periods": periods, "period": period,
             "from": first.isoformat(), "through": last.isoformat(), "previews": suggestions,
@@ -492,8 +503,17 @@ def save_rate(db, data, actor, now):
     if existing:
         current = existing[0]
         if (len(existing) != 1 or data.get("supersede") is not True or current["ends"] is not None
-                or current["starts"] >= start.isoformat()):
+                or current["starts"] > start.isoformat()):
             raise tc.TimeError("These dates overlap a rate at the same scope.", 409)
+        if current["starts"] == start.isoformat():
+            if unit != "hour" or current["unit"] != unit or end is not None:
+                raise tc.TimeError("These dates overlap a rate at the same scope.", 409)
+            if db.execute(f"""SELECT 1 FROM time_periods p WHERE p.schedule=? AND p.end_day>=?
+                    AND {tc.PERIOD_LOCKED} LIMIT 1""", (p["schedule"], start.isoformat())).fetchone():
+                raise tc.TimeError("Choose a new rate date after the locked pay period.", 409)
+            db.execute("UPDATE time_rates SET amount=? WHERE id=?", (amount, current["id"]))
+            tc.history(db, actor, "rate_corrected", now, before=current, after={**current, "amount": amount})
+            return {"id": current["id"]}
         db.execute("UPDATE time_rates SET ends=? WHERE id=?", ((start - timedelta(days=1)).isoformat(), current["id"]))
         tc.history(db, actor, "rate_ended", now, before=current, after={"id": current["id"], "ends": (start - timedelta(days=1)).isoformat()})
     rid = db.execute("""INSERT INTO time_rates(worker,location,job,unit,amount,currency,starts,ends) VALUES(?,?,?,?,?,?,?,?)""",
@@ -522,7 +542,8 @@ def save_period(db, data, actor, now):
     old = None
     if pid is not None:
         old, old_schedule = period_for(db, pid)
-        if old["closed"] or old_schedule["id"] != schedule["id"] or (old["start_day"], old["end_day"]) != (start.isoformat(), end.isoformat()):
+        if (tc.closed_overlap(db, old_schedule, *tc.period_times(old, old_schedule))
+                or old_schedule["id"] != schedule["id"] or (old["start_day"], old["end_day"]) != (start.isoformat(), end.isoformat())):
             raise tc.TimeError("Only the payday of an open period can be changed.", 409)
         db.execute("UPDATE time_periods SET pay_day=? WHERE id=?", (payday, pid))
     else:
@@ -562,8 +583,12 @@ def close_period(db, user, data, now):
     p, schedule = period_for(db, data.get("id"))
     if p["closed"] is not None:
         return {"id": p["id"]}
-    if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status='ready'", (p["id"],)).fetchone():
-        raise tc.TimeError("Use Payroll to approve or return this prepared period.", 409)
+    # Keep legacy hours-only exports for shops that have never set up payroll.
+    if db.execute("""SELECT 1 FROM payroll_runs r JOIN time_periods p ON p.id=r.period WHERE p.schedule=?
+            UNION ALL SELECT 1 FROM payroll_settings WHERE schedule=?
+            UNION ALL SELECT 1 FROM payroll_workers w JOIN time_profiles t ON t.worker=w.worker
+            WHERE t.schedule=? LIMIT 1""", (schedule["id"],) * 3).fetchone():
+        raise tc.TimeError("Use Process payroll to finish this pay period.", 409)
     start, end = tc.period_times(p, schedule)
     if end > now:
         raise tc.TimeError("Wait until the pay period has ended before closing it.", 409)
@@ -585,11 +610,26 @@ def close_period(db, user, data, now):
     return {"id": p["id"], "missing_rates": sorted(missing)}
 
 
-def terminal_week(db, worker, schedule, now, *, compact=False):
+def schedule_for_day(db, worker, schedule, requested, now):
+    tomorrow = requested + timedelta(days=1)
+    focus = min(now, tc.midnight(tomorrow, schedule["zone"]) - 1)
+    historical = profile(db, worker, focus)
+    schedule = tc.get_schedule(db, historical["schedule"])
+    return schedule, min(now, tc.midnight(tomorrow, schedule["zone"]) - 1)
+
+
+def terminal_week(db, worker, schedule, now, *, selected=None, compact=False):
     """Only the verified worker's hours belong on a shared terminal."""
+    if selected is not None:
+        schedule, _ = schedule_for_day(db, worker["worker"], schedule, selected, now)
     zone = schedule["zone"]
-    first = timeclock_review.monday(tc.local_time(now, zone).date())
+    today = tc.local_time(now, zone).date()
+    first = timeclock_review.monday(selected or today)
+    if first > timeclock_review.monday(today):
+        raise tc.TimeError("Choose the current week or an earlier week.")
     last = first + timedelta(days=6)
+    dates = {"start_day": first.isoformat(), "end_day": last.isoformat(),
+             **timeclock_review.week_links(first, today)}
     start = tc.midnight(first, zone)
     end = tc.midnight(last + timedelta(days=1), zone)
     cards = sheet.timecards(db, worker["worker"], start, end)
@@ -600,10 +640,10 @@ def terminal_week(db, worker, schedule, now, *, compact=False):
     if compact:
         week = grid[0]
         row = week["rows"][0]
-        return {"paid": row["paid"], "zone": zone, "days": [
-            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}
+        return {"week": {**dates, "paid": row["paid"], "zone": zone, "days": [
+            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}}
     totals = timeclock_review.summaries(db, [worker], *args)
-    return timeclock_grid.render(grid, totals)
+    return {"week": dates, "weekly_grid": timeclock_grid.render(grid, totals)}
 
 
 def my_time(db, user, now, query):
@@ -618,11 +658,7 @@ def my_time(db, user, now, query):
     if mode not in ("week", "period"):
         raise tc.TimeError("Choose a week or pay-period view.")
     if selected := query.get("date") or query.get("week"):
-        requested = tc.day(selected)
-        focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
-        historical = profile(db, user.id, focus)
-        schedule = tc.get_schedule(db, historical["schedule"])
-        focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
+        schedule, focus = schedule_for_day(db, user.id, schedule, tc.day(selected), now)
     first = timeclock_review.monday(tc.local_time(focus, schedule['zone']).date())
     next_week = first + timedelta(days=7)
     start, end = tc.midnight(first, schedule['zone']), tc.midnight(next_week, schedule['zone'])
@@ -642,20 +678,18 @@ def my_time(db, user, now, query):
     if period:
         at = min(now, tc.period_times(period, schedule)[1] - 1)
         pay_period = sheet.period_summary(db, profile(db, user.id, at), schedule, period, now, active)
-    earliest = db.execute("""SELECT min(started) FROM
-        (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
-                          (user.id, user.id)).fetchone()[0]
+    today = tc.local_time(now, schedule["zone"]).date()
     week = {"start_day": first.isoformat(), "end_day": last.isoformat(),
-            "cutoff": None,
-            "previous": (first - timedelta(days=7)).isoformat() if earliest is not None and earliest < start else None,
-            "next": next_week.isoformat() if end <= now else None,
+            "cutoff": None, **timeclock_review.week_links(first, today),
             **{key: sum(card[key] for card in cards) for key in ("worked", "paid", "paid_break", "unpaid_break")}}
     selected_range = week
     comparison = timeclock_review.summaries(db,
         [{'worker': user.id, 'name': p['name'], 'schedule': schedule['id']}],
         first.isoformat(), last.isoformat(), schedule['zone'], now)
     if mode == "period":
-        today = tc.local_time(now, schedule["zone"]).date()
+        earliest = db.execute("""SELECT min(started) FROM
+            (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
+                              (user.id, user.id)).fetchone()[0]
         day = tc.local_time(focus, schedule["zone"]).date()
         if period:
             start, end = tc.period_times(period, schedule)
@@ -740,24 +774,50 @@ def review_correction(db, user, data, now):
     return {"id": rid, "status": outcome}
 
 
+def mobile_account(db, worker):
+    """An explicit app password takes precedence over a permanent staff password."""
+    return tc.row(db, """SELECT a.id, c.worker IS NOT NULL AS app_configured,
+        coalesce(c.password_hash, CASE WHEN NOT a.must_change_password THEN a.password_hash END) AS password_hash
+        FROM staff_accounts a JOIN time_profiles p ON p.worker=a.id
+        LEFT JOIN time_app_credentials c ON c.worker=a.id
+        WHERE a.id=? AND a.active AND p.enabled""", (worker,))
+
+
+def check_authorization(db, auth, now, *, mobile):
+    if auth["result"] or auth["expires"] <= now:
+        raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
+    account = (mobile_account(db, auth["worker"]) if mobile else
+               tc.row(db, "SELECT password_hash FROM staff_accounts WHERE id=?", (auth["worker"],)))
+    if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
+        raise tc.TimeError("Worker credentials changed. Verify again.", 403)
+
+
+def authorized_week(db, auth, data, now, *, mobile=False):
+    """Read the verified worker's week without redeeming or renewing the punch."""
+    check_authorization(db, auth, now, mobile=mobile)
+    worker = worker_at(db, auth["worker"], auth["location"], mobile=mobile)
+    schedule = tc.get_schedule(db, worker["schedule"])
+    result = terminal_week(db, worker, schedule, now, selected=tc.day(data.get("week")), compact=mobile)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 def redeem_punch(db, auth, data, now, host, *, mobile=False):
     location = tc.integer(data.get("location"), "location") if mobile else auth["location"]
     request_key = tc.plain(data.get("request_key"), "punch request", 100)
     fields = [data.get("action"), data.get("job", ""), data.get("invoice", "")]
     if mobile:
         fields.append(location)
+        if data.get("action") in ("in", "out"):
+            fields.append(data.get("gps"))
     fingerprint = staff.digest(json.dumps(fields, sort_keys=True))
     if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
             and auth["fingerprint"] == fingerprint):
         return json.loads(auth["result"])
-    if auth["result"] or auth["expires"] <= now:
-        raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
-    query = ("SELECT password_hash FROM time_app_credentials WHERE worker=?" if mobile else
-             "SELECT password_hash FROM staff_accounts WHERE id=?")
-    account = tc.row(db, query, (auth["worker"],))
-    if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
-        raise tc.TimeError("Worker credentials changed. Verify again.", 403)
+    check_authorization(db, auth, now, mobile=mobile)
     result = punch(db, auth["worker"], location, data, now, host=host, mobile=mobile)
+    # The shift, location and replay receipt commit or roll back together.
+    if mobile and result["action"] in ("in", "out"):
+        timeclock_location.record(db, result["card"], result["action"], data.get("gps"), now, bool(host.get("sample")))
     db.execute("UPDATE time_challenges SET request_key=?,fingerprint=?,result=? WHERE digest=?",
                (request_key, fingerprint, json.dumps(result), auth["digest"]))
     return result
@@ -786,11 +846,15 @@ def install(pos):
 
 
 def dispatch(pos, operation, method, data, user, token, client):
+    if method == "POST" and operation in ("manual", "review", "employee", "remove_employee") and not user.admin:
+        raise tc.TimeError("Only an administrator can manage employees or correct time.", 403)
+    if (getattr(pos, "LIVE_DEMO", False) and operation in ("profile", "employee", "remove_employee", "reset_app_password")
+            and str(data.get("worker")) in {str(uid) for uid in pos.demo.RESERVED_IDS}):
+        raise tc.TimeError("The public demo login profiles are reserved.", 403)
     now = int(time())
     host = staff.digest(token)
     if method == "GET":
-        with closing(pos.get_db()) as db, db:
-            db.execute("BEGIN")
+        with transaction(pos, read_only=True) as db:
             if operation in ("mine", "print"):
                 result = my_time(db, user, now, data)
                 if operation == "mine":
@@ -814,7 +878,7 @@ def dispatch(pos, operation, method, data, user, token, client):
                             raise tc.TimeError(f"Choose a valid {key}.") from None
                     elif data.get(key) != "all":
                         data.pop(key, None)
-                result = dashboard(db, user, data, now, weekly=operation != 'dashboard')
+                result = dashboard(pos, db, user, data, now, weekly=operation != 'dashboard')
                 if operation == 'weekly-print':
                     return HTMLResponse(timeclock_review.printable(result), headers={"Cache-Control": "private, no-store"})
                 return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
@@ -827,14 +891,24 @@ def dispatch(pos, operation, method, data, user, token, client):
                     review_location(db, user, card["location"])
                 history = tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
                     WHERE h.card=? ORDER BY h.id DESC""", (card["id"],))
+                if user.admin or card["worker"] == user.id:
+                    stamps = (timeclock_location.review_stamps(pos, db, card, {}) if user.admin
+                              else timeclock_location.stamps(db, card["id"]))
+                    for event in history:
+                        if event["action"] in stamps:
+                            event["stamp"] = stamps[event["action"]]
                 return JSONResponse(history, headers={"Cache-Control": "private, no-store"})
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
             if operation == "settings":
-                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,
+                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,a.company_role,a.must_change_password,
+                        EXISTS(SELECT 1 FROM staff_locations sl WHERE sl.staff_id=a.id AND grant_name='timeclock_only') AS clock_only,
+                        pw.overtime_eligible,
                         c.password_hash IS NOT NULL AS app_configured
-                        FROM staff_accounts a LEFT JOIN time_app_credentials c ON c.worker=a.id ORDER BY a.name,a.id""")
+                        FROM staff_accounts a LEFT JOIN time_app_credentials c ON c.worker=a.id
+                        LEFT JOIN payroll_workers pw ON pw.worker=a.id ORDER BY a.name,a.id""")
                 return {"staff": [{**account, "clock_locations": worker_locations(db, account["id"])} for account in accounts],
+                        "reserved": sorted(pos.demo.RESERVED_IDS) if getattr(pos, "LIVE_DEMO", False) else [],
                         "locations": tc.rows(db, "SELECT id,name,active FROM locations ORDER BY name,id"),
                         "profiles": [{key: value for key, value in profile(db, worker, now).items()
                                       if key in ("worker", "enabled", "relationship", "basis", "schedule")}
@@ -844,8 +918,10 @@ def dispatch(pos, operation, method, data, user, token, client):
                         "break_policy": tc.break_policy(db), "can_set_break_policy": user.company_role == "owner",
                         "jobs": tc.rows(db, "SELECT * FROM time_jobs ORDER BY name,id"),
                         "schedules": tc.rows(db, "SELECT * FROM time_schedules ORDER BY name,id"),
-                        "branches": [{**loc, **{key: value for key, value in staff.location_settings(db, loc["id"]).items()
-                                                if key in ("timeclock_zone", "timeclock_jurisdiction")}}
+                        "address_lookup": bool(timeclock_location.provider_key()) and not getattr(pos, "DEMO_MODE", False),
+                        "branches": [{**loc, "address": timeclock_location.registered_address(pos, db, loc["id"]),
+                                      **{key: value for key, value in staff.location_settings(db, loc["id"]).items()
+                                         if key in ("timeclock_zone", "timeclock_jurisdiction", "timeclock_pin")}}
                                      for loc in tc.rows(db, "SELECT id,name FROM locations WHERE active ORDER BY name,id")]}
             if operation == "exports":
                 try:
@@ -901,13 +977,13 @@ def dispatch(pos, operation, method, data, user, token, client):
                     "location": db.execute("SELECT name FROM locations WHERE id=?", (current.location,)).fetchone()[0],
                     "zone": timezone_name, "display_zone": staff.location_time_zone(db, current.location),
                     "locale": settings["locale"], **status(db, p["worker"], current.location),
-                    "weekly_grid": terminal_week(db, p, settings, now),
+                    **terminal_week(db, p, settings, now),
                     "last_punch": punch_receipt(db, p["worker"]),
                     "jobs": tc.rows(db, "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (p["worker"],))}
             return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
-    elif operation in ("punch", "cancel"):
+    elif operation in ("punch", "cancel", "week"):
         nonce = tc.plain(data.get("nonce"), "timeclock authorization", 64)
-        with transaction(pos) as db:
+        with transaction(pos, read_only=operation == "week") as db:
             current = terminal(db, token, user)
             hashed = staff.digest(nonce)
             auth = tc.row(db, "SELECT * FROM time_challenges WHERE digest=? AND host=?", (hashed, host))
@@ -916,6 +992,8 @@ def dispatch(pos, operation, method, data, user, token, client):
                 return {"ok": True}
             if not auth or auth["location"] != current.location or auth["register"] != current.register:
                 raise tc.TimeError("Verify your credentials at this terminal again.", 403)
+            if operation == "week":
+                return authorized_week(db, auth, data, now)
             return redeem_punch(db, auth, data, now, {"staff": user.id, "register": current.register})
     elif operation == "transfer":
         with transaction(pos) as db:
@@ -979,6 +1057,17 @@ def dispatch(pos, operation, method, data, user, token, client):
                 except tc.TimeError as exc:
                     skipped.append({"id": item.get("id"), "reason": str(exc)})
             return {"approved": approved, "skipped": skipped}
+    elif operation == "pin":
+        if not user.admin or getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False):
+            raise tc.TimeError("Only an administrator in a live shop can set a clock location.", 403)
+        with transaction(pos) as db:
+            return timeclock_location.pin_shop(pos, db, user.id, data, now)
+    elif operation in ("employee", "remove_employee"):
+        if __package__:
+            from . import timeclock_employees
+        else:
+            import timeclock_employees
+        return timeclock_employees.manage(pos, user, operation, data, now)
     elif operation in ("reset_app_password", "schedule_preview", "schedule", "profile", "rate", "job", "branch", "break_policy", "period", "close", "reopen"):
         if not user.admin:
             raise tc.TimeError("Timeclock administration is required.", 403)
@@ -1045,10 +1134,10 @@ def administration(db, user, operation, data, now):
         return close_period(db, user, data, now)
     period, _ = period_for(db, data.get("id"))
     reason = tc.plain(data.get("reason"), "reopening reason", 500)
+    if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status IN ('approved','submitted','paid','rejected','voided')",
+                  (period["id"],)).fetchone():
+        raise tc.TimeError("Use Payroll to return an approved run or record an adjustment.", 409)
     if period["closed"] is not None:
-        if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status IN ('approved','submitted','paid','rejected','voided')",
-                      (period["id"],)).fetchone():
-            raise tc.TimeError("Use Payroll to return an approved run or record an adjustment.", 409)
         db.execute("UPDATE time_periods SET closed=NULL WHERE id=?", (period["id"],))
         tc.history(db, user.id, "pay_period_reopened", now, before=period, after=period_for(db, period["id"])[0], reason=reason)
     return {"id": period["id"]}

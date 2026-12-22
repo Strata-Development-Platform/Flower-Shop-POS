@@ -20,10 +20,12 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import storefront_marketing
     from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain, validate_billing
 else:
+    import storefront_marketing
     import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from request_payloads import json_object
     from cardpointe import GatewayUncertain, validate_billing
@@ -44,6 +46,7 @@ class SubmitRateLimited(Exception):
 
 def migrate(db):
     db.execute(SCHEMA)
+    storefront_marketing.migrate(db)
     db.execute(web_orders.SCHEMA)
     web_order_products.migrate(db)
     # All sessions issued before sandbox support were production quotes.
@@ -406,6 +409,8 @@ def create_quote(pos,raw,client):
                     digest,checkout,amount_cents,environment,gateway_site,gateway_merchant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (key,hashlib.sha256(secret.encode()).hexdigest(),client_hash,now,now+900,
                     u.id,u.location,u.register,digest,frozen,totals["amount_cents"],mode,identity["site"],identity["merchant_id"]))
+        if mode == "production" and not body.get("storefront_wire_out"):
+            storefront_marketing.capture(db, raw, key, u.location, now)
         return response({"request_key":key,"secret":secret,"expires":now+900,"sandbox":mode=="uat",
                          "site":identity["site"],**totals, **({"wire_out": True, "wire_fee_cents": totals.get("wire_fee_cents", 0)} if body.get("storefront_wire_out") else {})})
 
@@ -705,7 +710,9 @@ def install(pos,storefront):
     app=pos.app
     web_orders.install(pos,sys.modules[__name__])
     def public(request):
-        return not pos.DEMO_MODE and storefront.public_request(request) and request.url.scheme=="https"
+        demo_read = getattr(pos, "LIVE_DEMO", False) and request.url.path in {
+            "/checkout/payment/context", "/checkout/estimate"}
+        return (not pos.DEMO_MODE or demo_read) and storefront.public_request(request) and request.url.scheme=="https"
     def mutation(request):
         return public(request) and request.headers.get("origin")==str(request.base_url).rstrip("/")
 
@@ -719,6 +726,12 @@ def install(pos,storefront):
             with closing(pos.get_db()) as db:
                 if db.execute("SELECT 1 FROM storefront WHERE id=1 AND published IS NOT NULL").fetchone():
                     stores=storefront_orders.locations(db)
+                if getattr(pos, "LIVE_DEMO", False):
+                    if __package__:
+                        from . import demo_checkout
+                    else:
+                        import demo_checkout
+                    return response(demo_checkout.context(db, stores, request.query_params.get("demo_recipient")))
             if stores and enabled(pos):
                 site=payment_site(pos)
         except (ValueError,OSError,sqlite3.Error,KeyError):

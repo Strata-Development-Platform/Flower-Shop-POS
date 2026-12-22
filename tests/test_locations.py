@@ -617,9 +617,19 @@ class LocationTest(unittest.TestCase):
             self.assertIn("clock-worker", auth["weekly_grid"])
             self.assertNotIn("clock-cashier", auth["weekly_grid"])
             self.assertNotIn("data-time-edit", auth["weekly_grid"])
+            browse = {"nonce": auth["nonce"], "week": auth["week"]["previous"], "worker": cashier_id}
+            self.post(owner, base + "week", browse, 403)
+            previous = self.post(cashier, base + "week", browse)
+            self.assertIn("clock-worker", previous["weekly_grid"])
+            self.assertNotIn("clock-cashier", previous["weekly_grid"])
+            self.assertNotIn("data-time-day", previous["weekly_grid"])
+            self.assertIn("Mon Nov 02", previous["weekly_grid"])
+            self.assertEqual(previous["week"]["next"], auth["week"]["start_day"])
+            self.post(cashier, base + "week", dict(browse, week="2026-11-16"), 400)
             request = {"nonce": auth["nonce"], "request_key": "one", "action": "in"}
             self.post(owner, base + "punch", request, 403)
             saved = self.post(cashier, base + "punch", request)
+            self.post(cashier, base + "week", browse, 403)
             self.assertEqual(self.post(cashier, base + "punch", request), saved)
             self.post(cashier, base + "punch", {**request, "request_key": "other"}, 403)
             self.post(cashier, base + "punch", {**request, "action": "out"}, 403)
@@ -634,6 +644,7 @@ class LocationTest(unittest.TestCase):
             clock.return_value += 60
             auth = self.post(cashier, base + "verify", verification)
             clock.return_value += 91
+            self.post(cashier, base + "week", dict(browse, nonce=auth["nonce"]), 403)
             self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": "expired", "action": "out"}, 403)
             actions = (("break_unpaid", 150), ("break_end", 1800), ("out", 600))
             for action, elapsed in actions:
@@ -887,8 +898,12 @@ class LocationTest(unittest.TestCase):
             self.assertIn("'=fixture-worker", response.text)
             self.assertEqual(bookkeeper.get(url).content, response.content)
             self.post(self.owner, payroll, {**fields, "action": "submit", "run": run, "provider_ref": "fixture-1"})
+            self.post(self.owner, payroll, {**approve, "action": "close"}, 409)
             self.post(self.owner, payroll, {**fields, "action": "paid", "run": run,
                                            "confirmed": True, "paid_on": "2026-12-03", "actual_cents": 10000})
+            self.assertIsNone(self.get(self.owner, payroll + query)["period"]["closed"])
+            self.post(bookkeeper, payroll, {**approve, "action": "close"}, 403)
+            self.assertTrue(self.post(self.owner, payroll, {**approve, "action": "close"})["closed"])
             self.post(self.owner, base + "reopen", {"id": revision["period"], "reason": "Test"}, 409)
             self.post(worker, base + "request", {"card": ids[-1], "revision": 1, "payroll_review": True,
                       "started": "2026-11-06T08:00:00Z", "ended": "2026-11-06T12:15:00Z",

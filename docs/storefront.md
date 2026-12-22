@@ -201,3 +201,57 @@ The selected layout uses the shared product, cart, order and payment services. T
 * **Website → Locations & delivery** controls each Google map. Choose the store page alone, the store and matching delivery town, or no map. Town matching uses city and state. Adjust zoom or enter a more precise address or coordinates. An explicit directions link takes priority for the directions button. Verify both the pin and route in preview. Loading a map contacts Google with the public location query.
 * **Website → Pages & policies** provides visual editing for About, custom pages and policies. The delivery introduction is under **Locations & delivery**. Select text and use the toolbar for headings, emphasis, lists, quotes, alignment and links. Use existing photo and gallery fields for images. Pasting retains supported formatting. Plain text stays available for search, summaries and older themes.
 * Save the draft and review the preview before publishing content changes. Installing this version updates the shared layout of existing Bloom publications, including the default footer and signup. Store maps also appear on existing location and matching town pages.
+
+### Public search regression audit
+
+From a source checkout with httpx installed, run
+`python tools/audit_storefront.py https://flowers.example.com --alias https://www.flowers.example.com > before.json`.
+Use only domains you manage. The tool requests the public sitemap, robots, public HTML and sample HEAD responses at a paced rate. No authentication or automatic redirects. Pass `--expected public-paths.txt` with one canonical public path per line from the approved catalog to catch missing products, and `--before before.json` on the next run for a comparison. A nonzero result requires review. Keep staff, payment, and customer checks in the disposable integration suite.
+
+### Public asset caching
+
+The cache key must include the shop hostname, path and full query string (especially width). Allow up to five minutes for published photographs and one minute for site styles, theme assets and cart JavaScript. Purge affected CDN entries at release, theme changes and urgent photo removal. A browser may retain a previously public photo until its five minutes expire. Use only public images. Keep HTML, API responses, previews, private JSON and checkout/payment routes outside edge caching. Preserve the application headers. Recheck mobile layout and repeat transfers with browser developer tools.
+
+Site CSS, theme CSS and cart script links include a content version in the query string. For Cloudflare, check [Browser Cache TTL](https://developers.cloudflare.com/cache/how-to/edge-browser-cache-ttl/) and any matching cache rules. Select **Respect Existing Headers** for storefront assets and verify the public response headers after deploying. Use [a single redirect](https://developers.cloudflare.com/rules/url-forwarding/examples/redirect-www-to-root/) for the www alias across HTTP and HTTPS. Send it to the fixed primary HTTPS host with the original path and query preserved. Check that a plain HTTP request for a public www product goes directly to its final URL without a stop at HTTPS www. Keep staff routes and private endpoints out of public redirect rules.
+
+### Availability and pictured prices
+
+For arrangements made to order, set POS quantity to **-1** for unlimited stock, use an active product, and select **Available** in the website editor. **Shop details → Hide sold-out items on the website** is optional. Save and publish to enable it. Unavailable designs leave public listings, add-ons and the sitemap. A temporary redirect sends shoppers to the catalog until the item returns. For permanently retired designs, hide the product in the draft, remove it from suggested extras, and map its existing links directly to the closest active replacement. Run the saved draft check before publishing.
+
+In **Products → Sizes and prices**, select **Pictured size** for the option in the main photo. Selecting another size clears the prior choice. Without an explicit choice, the storefront recognizes a single “As shown” label including longer forms such as “Deluxe (As shown)”. The catalog shows the starting price and a higher pictured price together. This keeps the checkout order and prices unchanged.
+
+### Catalog discovery and search previews
+
+Open **Settings → Website → Publish → Check saved draft and old links**. Save edits first. Review the published and saved previews side by side, then choose **Edit this page** or **Preview saved page**. The queue includes changed snippets, removed links, repeated destination instructions, missing product photos and pages that may need clearer wording. Manual titles, descriptions and link endings take precedence. Check the actual service area, hours and collection links before editing. A similarity warning never combines products or deletes pages.
+
+**Publish saved draft** summarizes the check. Cancel to review details, or proceed with optional suggestions outstanding. Existing validation still applies to invalid public addresses, old links and incomplete orders. If another editor has saved changes, reload before publishing.
+
+Catalog and collection pages show up to 48 products each. Shoppers submit **Search flowers** to search the full published catalog. Numbered links work without JavaScript. Page one uses the plain URL. Later pages have their own canonical address. Search results and filters are excluded from indexing. The audit counts XML pages and distinct product photographs separately, checks their primary-domain addresses, and follows numbered listing links.
+
+The sitemap includes published product and gallery photos. Detail pages get a last modification date only when the platform can verify it against a prior publication or a new page. A legacy page can lack a date until its next substantive edit. Live stock mismatches and dynamic directories omit uncertain dates. Restoring a shop without its derived metadata leaves dates unknown and rebuilds image dimensions at migration or publish.
+
+Use the audit before and after deploying to a pilot. Confirm the installed revision, canonical domain and aliases, then check a real product and branch in Google’s Rich Results Test. Inspect the sitemap and representative URLs in Search Console. Recheck discovery at 7 days, compare clicks and aggregate checkout results at 28 days, and review seasonality at 90 days. If a private URL, wrong price, missing product or redirect loop appears, revert the release, clear affected public caches and repeat the audit.
+
+## Local shopping and delivery
+
+Under **Settings → Website → Locations & delivery**, upload a main photo, describe it, and add gallery photos for each shop. Select its matching delivery town. A town needs a saved slug first. Use the public Business Profile URL only for a verified location. Enter regular weekly hours using one interval per line such as `Mo 09:00-17:00`, starting each line with Mo, Tu, We, Th, Fr, Sa or Su. Keep this aligned with the visible hours. Leave it blank when customers need to call. Never guess a cutoff, fee, schedule or location.
+
+Use the delivery town editor for actual coverage, a relevant collection and local questions. Put one question and answer per line separated by a vertical bar. Add a guide under **Pages & policies**. Related links use one label and public path per line, for example `Ordering guide | /pages/ordering/`. The publication check rejects links to private or missing routes.
+
+Under **Shop details → Local shopping and delivery**, add a shopping headline to enable the shop cards. A shop-specific JSON profile can also be loaded here. Import checks the exact website address, matching location slug, street and postal code. It uploads images through the normal photo handler and updates the unsaved editor copy. It can enable first-party campaign labels, but cannot enable invitations, change prices or set checkout stores. Review the changes, save the draft, preview it and check the old links before publishing. Loading a profile twice keeps each guide and gallery photo once. Keep shop files outside the shared software distribution.
+
+## Marketing
+
+On the **Marketing** tab, copy the link for each audience. Local search ads should reach nearby shoppers. Separate ads for out-of-town senders should include the receiving town and state. Business Profile links point to the mapped location. Partner links point to the town. Verify destinations on the published website before use. Creating links never starts an ad or connects an external account.
+
+When enabled, the storefront holds recognized source labels for 30 minutes in session storage. A later recognized campaign replaces the earlier one. Only recognized sources and campaign names are recorded with production web quotes. This feature does not install advertising pixels. The admin report covers the last 30 days by quote date. It counts accepted production card orders, reports completed sales after refunds including tax and fees, and excludes cancellations, reversals and sandbox purchases. Untagged orders appear under Unattributed. Source labels are browser-supplied estimates and never affect payment calculations. Check ad costs separately before drawing profitability conclusions.
+
+Paste the first five columns of a Search Console queries export from a spreadsheet to filter by delivery town. The data stays in the editor. This view does not access live Google rankings, advertising budgets or Analytics.
+
+## Review invitations
+
+Install the pinned dependencies, including Segno for local QR generation. Invitations and review QR codes start off. Match the selling location to the Google Business Profile review link. Use the direct g.page review URL or the search.google.com local review link with a place ID. Configure the verified HTTPS origin and shop mail relay before enabling email. For optional US SMS configure POS_REVIEW_TWILIO_SID, POS_REVIEW_TWILIO_TOKEN and POS_REVIEW_TWILIO_FROM in the hosting environment, using a dedicated sender with provider-side STOP handling. Keep credentials out of profiles and backups. Verify the sender and your consent process before enabling messaging. Provider charges may apply.
+
+Save and publish the chosen channels. Only record a buyer’s explicit choice in Take Order or let the buyer choose at web checkout. The order recipient is never used. The worker checks once a minute and starts the configured 1–168 hour delay when it observes Taken/Delivered. Reopening an order resets the delay. A review invitation is limited to one per contact within 30 days. The worker skips canceled, reversed, refunded and identified sympathy or funeral orders. Keep occasion and product details accurate. Disabling invitations stops pending requests when processed. A buyer can use the preference link to stop future requests. Review QR codes are separate from automatic messages.
+
+Submitted means the provider accepted the request. Check provider logs for claimed or unconfirmed requests. There is no automatic resend. A records restore holds outstanding invitations and preserves existing opt-outs. Test in an isolated shop with simulated providers before changing a live shop.

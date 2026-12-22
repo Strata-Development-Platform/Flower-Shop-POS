@@ -19,9 +19,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import storefront_marketing, storefront_themes
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
+    import storefront_marketing, storefront_themes
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -56,16 +58,17 @@ SHOP_FIELDS = {
     **{f"bloom_tile_{n}": 300 for n in range(1, 5)},
     **{f"bloom_section_{n}": 20 for n in range(1, 6)},
     **{f"bloom_{key}_title": 100 for key in ("collections", "selection", "story", "visit")},
+    "local_intro": 240, "local_links": 1000,
     "name": 100, "headline": 120, "intro": 2000, "announcement": 200, "phone": 40, "email": 254,
     "about": 7000, "delivery": 7000, "substitutions": 7000, "returns": 7000, "privacy": 7000,
     "seo_title": 120, "seo_description": 300, "photo_alt": 220,
 }
 ENTRY_FIELDS = {
-    "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
+    "locations": {"photo_alt": 220, "delivery_slug": 120, "weekly_hours": 240, "name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
-    "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
+    "areas": {"questions": 2400, "local_links": 1000, "name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000, "parent": 100, "photo_alt": 220},
-    "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
+    "pages": {"local_links": 1000, "title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 3000, "redirects": 3000}
@@ -74,6 +77,12 @@ LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "produ
 def migrate(db):
     db.execute(STATE_SCHEMA)
     db.execute(PHOTO_SCHEMA)
+    # Derived metadata can be rebuilt after a restore. Keep existing photo backups compatible.
+    db.execute("""CREATE TABLE IF NOT EXISTS storefront_image_sizes (
+        name TEXT PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS storefront_page_history (
+        path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, modified TEXT)""")
+    backfill_image_sizes(db)
     storefront_orders.migrate(db)
     storefront_visitors.migrate(db)
 
@@ -212,8 +221,21 @@ def normalize(db, data, *, previous=None):
         shop[key] = source.get(key, False)
         if type(shop[key]) is not bool:
             raise ValueError("Check the website contact and order history settings.")
+    if type(source.get("hide_sold_out", False)) is not bool:
+        raise ValueError("Check the sold-out product display setting.")
+    if source.get("hide_sold_out"):
+        shop["hide_sold_out"] = True
     if shop["inquiry_notices"]:
         storefront_visitors.email_of(shop)
+    for flag in ("review_email", "review_sms", "review_qr", "campaign_tracking"):
+        if type(source.get(flag, False)) is not bool:
+            raise ValueError("Check the marketing options.")
+        if source.get(flag):
+            shop[flag] = True
+    delay = clean_text(source, "review_delay", 3) or "24"
+    if not re.fullmatch("[0-9]{1,3}", delay) or not 1 <= int(delay) <= 168:
+        raise ValueError("Choose a review delay between 1 and 168 hours.")
+    shop["review_delay"] = delay
     shop["portfolio_url"] = https_url(source, "portfolio_url")
     shop["gallery"] = gallery_rows(source)
     shop["photo"] = photo(source)
@@ -270,7 +292,11 @@ def normalize(db, data, *, previous=None):
                     cents = financials.cents(clean_text(size, "price", 20))
                     if not label or cents is None or not 0 <= cents <= 100_000_000:
                         raise ValueError(f"Enter a name and valid price for each size of {name}.")
-                    entry["sizes"].append({"name": label, "price": f"{cents // 100}.{cents % 100:02d}"})
+                    pictured = size.get("pictured", False)
+                    if type(pictured) is not bool or (pictured and any(s.get("pictured") for s in entry["sizes"])):
+                        raise ValueError(f"Select only one pictured size for {name}.")
+                    entry["sizes"].append({"name": label, "price": f"{cents // 100}.{cents % 100:02d}",
+                                           **({"pictured": True} if pictured else {})})
             else:
                 name = entry.get("name") or entry.get("title")
                 if not name:
@@ -298,6 +324,20 @@ def normalize(db, data, *, previous=None):
                         raise ValueError("Choose a delivery area type.")
                     entry["collection_id"] = clean_text(item, "collection_id", 80)
                 if section == "locations":
+                    entry["gallery"] = gallery_rows(item)
+                    entry["profile_url"] = https_url(item, "profile_url")
+                    entry["review_url"] = https_url(item, "review_url")
+                    entry["review_store"] = clean_text(item, "review_store", 16)
+                    if entry["review_url"] and not storefront_marketing.review_url(entry["review_url"]):
+                        raise ValueError("Use the Google review link from your Business Profile.")
+                    if entry["review_store"]:
+                        store = entry["review_store"]
+                        if not re.fullmatch("[1-9][0-9]{0,14}", store) or store in selected or not db.execute(
+                                "SELECT 1 FROM locations WHERE id=? AND active=1", (store,)).fetchone():
+                            raise ValueError("Choose a distinct active POS location for each review link.")
+                        selected.add(store)
+                    if entry["weekly_hours"]:
+                        storefront_pages.weekly_hours(entry["weekly_hours"])
                     entry["map_mode"] = clean_text(item, "map_mode", 12)
                     entry["map_query"] = clean_text(item, "map_query", 240)
                     entry["map_zoom"] = clean_text(item, "map_zoom", 2)
@@ -308,6 +348,19 @@ def normalize(db, data, *, previous=None):
                 entry["photo"] = photo(item)
             entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
             result[section].append(entry)
+    towns = {a["slug"] for a in result["areas"] if a["kind"] == "town"}
+    for place in result["locations"]:
+        if place["delivery_slug"] and place["delivery_slug"] not in towns:
+            raise ValueError("Choose a current delivery town for " + place["name"] + ".")
+    for row in (shop, *result["areas"], *result["pages"]):
+        for line in row["local_links"].splitlines():
+            label, _, destination = line.partition("|")
+            if not label.strip() or not PATH.fullmatch(destination.strip()):
+                raise ValueError("Use one link per line with a label | /website-path/.")
+        for line in row.get("questions", "").splitlines():
+            q, _, answer = line.partition("|")
+            if not q.strip() or not answer.strip():
+                raise ValueError("Enter one question | answer per line.")
     result["addon_groups"] = []
     group_names = set()
     for group in rows(data, "addon_groups", 40):
@@ -378,8 +431,8 @@ def normalize(db, data, *, previous=None):
 
 
 def photo_names(data):
-    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", [])) if entry.get("photo")}
-    names.update(picture["photo"] for page in (data["shop"], *data["pages"], *data["products"]) for picture in page.get("gallery", [])
+    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", []), *data.get("locations", [])) if entry.get("photo")}
+    names.update(picture["photo"] for page in (data["shop"], *data["pages"], *data["products"], *data.get("locations", [])) for picture in page.get("gallery", [])
                  if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
@@ -416,7 +469,7 @@ def catalog_changed(db, old, product):
                 continue
             item["sku"] = current
             item["price_cents"] = financials.cents(product["price"])
-            if product.get("stock_status") == "out-of-stock" or product.get("stock_quantity") == 0:
+            if product.get("disabled") or product.get("stock_status") == "out-of-stock" or product.get("stock_quantity") == 0:
                 if item.get("availability") != "sold-out":
                     item["catalog_previous_availability"] = item["availability"]
                     item["availability"] = "sold-out"
@@ -539,7 +592,8 @@ def catalog_labels(db, draft):
         row = catalog_product(db, item)
         labels.append(None if row is None else {"id": row["id"], "fn_id": row["fn_id"], "name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"],
             "raw_price": row["price"], "cost": row["cost"], "category": row["category"],
-            "stock_status": row["stock_status"], "stock_quantity": row["stock_quantity"], "recipe": row["recipe"]})
+            "disabled": bool(row["disabled"]), "stock_status": row["stock_status"],
+            "stock_quantity": row["stock_quantity"], "recipe": row["recipe"]})
     return labels
 
 
@@ -636,7 +690,14 @@ def snapshot(db, draft, *, publish=False):
 
 def publication_issues(data):
     issues = []
+    if any(data["shop"].get(k) for k in ("review_email", "review_sms", "review_qr")) and not any(
+            p.get("review_store") and p.get("review_url") for p in data["locations"]):
+        issues.append("Match at least one Google review link to a selling location.")
     visible_ids = {c.get("id") for c in data["collections"]}
+    if data["shop"].get("review_sms") and not storefront_marketing.sms_ready():
+        issues.append("Configure the Twilio review sender before enabling SMS.")
+    if (data["shop"].get("review_email") or data["shop"].get("review_sms")) and not hosted_origin():
+        issues.append("Verify the storefront origin before enabling review invitations.")
     for area in data["areas"]:
         if area.get("collection_id") and area["collection_id"] not in visible_ids:
             issues.append(f"Choose a visible collection for {area['name']}.")
@@ -644,6 +705,11 @@ def publication_issues(data):
             row["availability"] == "call-only" for row in data["products"]):
         issues.append("Add a phone number or email for call-only products.")
     paths = storefront_pages.routes(data)
+    for row in (data["shop"], *data["areas"], *data["pages"]):
+        for entry in row.get("local_links", "").splitlines():
+            target = entry.partition("|")[2].strip()
+            if target not in paths or target in storefront_pages.PRIVATE_PAGES:
+                issues.append(f"Choose a public website page for the local link {target}.")
     for redirect in data["redirects"]:
         old = redirect["old"]
         first = old.split("/", 2)[1].casefold()
@@ -658,7 +724,7 @@ def publication_issues(data):
 def check_saved(pos):
     with closing(pos.get_db()) as db:
         db.execute("BEGIN")
-        _, draft, _, _ = state(db, pos)
+        revision, draft, published, _ = state(db, pos)
         data = snapshot(db, draft)
         issues = publication_issues(data)
         visible = {c["slug"] for c in data["collections"]}
@@ -670,20 +736,17 @@ def check_saved(pos):
         contact_origin = shop_origin(db)
         if not hosted_origin() and contact_origin and contact_origin != shop["website_url"]:
             warnings.append(f"Check the public website address. Shop settings list {contact_origin}.")
-        warnings.extend(storefront_pages.seo_warnings(data))
-        for area in data["areas"]:
-            if not area["description"]:
-                warnings.append(f"Add local delivery details for {area['name']}.")
-        for product in data["products"]:
-            if not product.get("photo"):
-                warnings.append(f"Add a photo for {product['title']}.")
+        live = apply_live_inventory(db, json.loads(published)) if published else None
+        review = storefront_pages.search_review(data, live, draft)
+        general = warnings.copy()
+        warnings.extend(f"{row['path']} {hint}" for row in review for hint in row["messages"] + row["suggestions"])
         try:
             snapshot(db, draft, publish=True)
         except ValueError as exc:
             if str(exc) not in issues:
                 issues.insert(0, str(exc))
         return {"pages":len(storefront_pages.routes(data)), "links":len(data["redirects"]),
-                "issues":issues, "warnings":warnings}
+                "revision":revision, "issues":issues, "warnings":warnings, "general":general, "review":review}
 
 
 def shop_origin(db):
@@ -701,6 +764,7 @@ def model(db, pos):
     enabled = activation_enabled(db)
     origin = hosted_origin()
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
+            "review_stores": storefront_orders.locations(db, include_hidden=True),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
             "published_origin": json.loads(published)["shop"]["website_url"] if published else "",
@@ -709,6 +773,48 @@ def model(db, pos):
 
 class OutdatedDraft(ValueError):
     pass
+
+
+def page_fingerprints(data):
+    """Track detail pages only. Site-wide lists depend on changing stock and ordering."""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    shop = data["shop"]
+    common = {key: shop.get(key) for key in ("name", "website_url", "phone", "email", "order_url")}
+    products = {row["slug"]: digest(row) for row in data["products"]}
+    groups = {row.get("id"): (row["name"], row["slug"]) for row in data["collections"] if row.get("id")}
+    for path, (section, row) in storefront_pages.routes(data).items():
+        if section == "products":
+            dependencies = [products.get(slug) for slug in row.get("addon_products", [])]
+            categories = [groups.get(key) for key in row.get("category_ids", [])]
+            yield path, digest([common, products[row["slug"]], dependencies, categories])
+        elif section in ("locations", "areas", "pages"):
+            branches = [loc for loc in data["locations"] if section == "areas" and loc.get("delivery_slug") == row["slug"]]
+            yield path, digest([common, row, branches] if branches else [common, row])
+        elif section == "policy":
+            yield path, digest([common, shop[row], shop.get(row + "_html")])
+
+
+def page_history(db):
+    return {path: (fingerprint, modified) for path, fingerprint, modified in
+            db.execute("SELECT path,fingerprint,modified FROM storefront_page_history")}
+
+
+def record_page_changes(db, live, previous, timestamp):
+    # A pre-upgrade or restored snapshot has no reliable per-page dates.
+    history = page_history(db)
+    before = dict(page_fingerprints(json.loads(previous))) if previous else {}
+    db.execute("DELETE FROM storefront_page_history")
+    changes = []
+    for path, fingerprint in page_fingerprints(live):
+        saved, modified = history.get(path, (None, None))
+        if before.get(path) != fingerprint:
+            modified = timestamp
+        elif saved != fingerprint:
+            modified = None
+        changes.append((path, fingerprint, modified))
+    db.executemany("INSERT INTO storefront_page_history VALUES (?,?,?)", changes)
 
 
 def save(pos, body, *, operation="save draft"):
@@ -721,8 +827,11 @@ def save(pos, body, *, operation="save draft"):
             if draft["shop"].get("order_history") and not pos.statement_email.available(pos, pos.read_settings(db)):
                 raise ValueError("Configure the SMTP relay before enabling customer order history.")
             db.execute("DELETE FROM storefront_codes")
-            published = serialized(snapshot(db, draft, publish=True))
+            backfill_image_sizes(db)
+            live = snapshot(db, draft, publish=True)
             published_at = pos.now_iso()
+            record_page_changes(db, live, published, published_at)
+            published = serialized(live)
         elif operation == "address":
             target = hosted_origin() or shop_origin(db)
             if not published or not target or body.get("target") != target:
@@ -734,6 +843,7 @@ def save(pos, body, *, operation="save draft"):
             draft["shop"]["website_url"] = target
             published = serialized(live)
         elif operation == "unpublish":
+            db.execute("DELETE FROM storefront_page_history")
             published = published_at = None
             set_activation(db, False)
         elif operation == "activation":
@@ -758,11 +868,34 @@ def save(pos, body, *, operation="save draft"):
         return model(db, pos)
 
 
+def remember_image_size(db, name, payload):
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            width, height = image.size
+    except (OSError, ValueError, Image.DecompressionBombError):
+        width = height = 0
+    db.execute("INSERT OR REPLACE INTO storefront_image_sizes VALUES (?,?,?)", (name, width, height))
+
+
+def backfill_image_sizes(db):
+    """Read legacy images in bounded batches at migration or publication, never on a GET."""
+    db.execute("DELETE FROM storefront_image_sizes WHERE name NOT IN (SELECT name FROM storefront_photos)")
+    while True:
+        names = db.execute("""SELECT name FROM storefront_photos WHERE name NOT IN
+            (SELECT name FROM storefront_image_sizes) LIMIT 64""").fetchall()
+        if not names:
+            return
+        for (name,) in names:
+            payload = db.execute("SELECT data FROM storefront_photos WHERE name=?", (name,)).fetchone()[0]
+            remember_image_size(db, name, payload)
+
+
 def upload(pos, payload):
     mime, data = proposal_images.clean_image(base64.b64encode(payload).decode("ascii"))
     name = f"{hashlib.sha256(data).hexdigest()[:32]}.{EXTENSIONS[mime]}"
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        remember_image_size(db, name, data)
         if db.execute("SELECT 1 FROM storefront_photos WHERE name=?", (name,)).fetchone():
             return {"photo": name}
         _, draft, published, _ = state(db, pos)
@@ -869,17 +1002,33 @@ def apply_live_inventory(db, data):
     return data
 
 
-def file_response(pos, route, *, draft=False, query="", host="", width=""):
+def filter_unavailable(data):
+    """Filter a request-local snapshot only. A release or restock can restore all links."""
+    if not data["shop"].get("hide_sold_out"):
+        return set()
+    hidden = {p["slug"] for p in data["products"] if p["availability"] == "sold-out"}
+    if not hidden:
+        return set()
+    data["products"] = [p for p in data["products"] if p["slug"] not in hidden]
+    for item in data["products"]:
+        item["addon_products"] = [s for s in item.get("addon_products", []) if s not in hidden]
+    data["checkout_addon_products"] = [s for s in data.get("checkout_addon_products", []) if s not in hidden]
+    paths = {"/products/" + slug + "/" for slug in hidden}
+    return paths | {r["old"] for r in data["redirects"] if r["new"] in paths}
+
+
+def demo_themes():
+    return storefront_themes.DEMO_THEMES
+
+
+def file_response(pos, route, *, draft=False, query="", host="", width="", demo_theme=None):
+    if draft and getattr(pos, "LIVE_DEMO", False):
+        return Response(status_code=404)
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
         if draft:
             _, edited, _, _ = state(db, pos)
             data = snapshot(db, edited)
-            if route == "/catalog/" and query.strip():
-                terms = query[:200].casefold().split()
-                data["products"] = [row for row in data["products"]
-                                    if all(term in storefront_pages.search_words(row).casefold() for term in terms)]
-                data["preview_query"] = query[:200]
         else:
             row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
             if not row or not row["published"] or not live_enabled(db):
@@ -915,13 +1064,32 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                 data["checkout_addon_products"] = [
                     item["slug"] for item in storefront_pages.checkout_addon_candidates(data)
                 ]
-            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
+            unavailable = filter_unavailable(data)
+            if route in unavailable or route.rstrip("/") + "/" in unavailable:
+                # Never permanently redirect a temporarily held item.
+                directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
+                target = storefront_pages.relative(directory, "/catalog/")
+                return RedirectResponse(target + ("?" + query if query else ""), status_code=307,
+                                        headers={"Cache-Control": "private, no-store"})
+            if route == "/sitemap.xml":
+                history = page_history(db)
+                # Live holds, stock updates and changed domains can invalidate a publish date.
+                data["_modified"] = {path: history[path][1] for path, digest in page_fingerprints(data)
+                                     if path in history and history[path][0] == digest}
+            design, demo_bar = design_key(db), ""
+            if getattr(pos, "LIVE_DEMO", False) and not draft:
+                design, demo_bar = pos.demo.theme_bar(demo_themes(), demo_theme, design, query, pos.demo.generation(db))
+            rendered = storefront_pages.render(data, route, preview=draft, design=design, query=query, demo_bar=demo_bar)
             if rendered:
                 content, mime = rendered
+                if mime == "text/html":
+                    content = storefront_pages.size_photos(content, db, data)
                 response = Response(content, media_type=mime)
+                if mime == "text/html" and '<meta name="robots" content="noindex, nofollow">' in content:
+                    response.headers["X-Robots-Tag"] = "noindex, nofollow"
             elif not draft:
                 destination = public_destination(route, data)
-                if not destination:
+                if not destination or destination == route:
                     return Response(status_code=404)
                 directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
                 target = destination if route.startswith("//") else storefront_pages.relative(directory, destination)
@@ -930,12 +1098,30 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                     response.headers["X-Robots-Tag"] = "noindex, nofollow"
             else:
                 return Response(status_code=404)
-        response.headers["Cache-Control"] = "private, no-store"
+        cache = "private, no-store"
+        if not draft and response.status_code == 200:
+            # Only the published, allowlisted photo branch and known non-payment assets.
+            # Keep a short removal window, including when theme or catalog assignments change.
+            if route.startswith("/assets/") and PHOTO.fullmatch(route[8:]) and width in ("", *storefront_pages.CARD_WIDTHS):
+                cache = "public, max-age=300, must-revalidate"
+            elif route in {"/assets/site.css", "/assets/theme.css", "/assets/cart.js", storefront_pages.FAVICON,
+                           storefront_pages.TOUCH_ICON} or route.startswith("/assets/theme/"):
+                cache = "public, max-age=60, must-revalidate"
+        if getattr(pos, "LIVE_DEMO", False) and not draft:
+            # Keep content-addressed product images cacheable across theme changes.
+            if not (route.startswith("/assets/") and PHOTO.fullmatch(route[8:])):
+                cache = "private, no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            if route == "/robots.txt":
+                return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+            if response.headers.get("content-type", "").startswith("text/html"):
+                response.set_cookie("demo_theme", design, secure=True, httponly=True, samesite="lax")
+        response.headers["Cache-Control"] = cache
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
         if route.startswith(("/locations/", "/delivery/")) and b' data-store-map>' in response.body:
             response.headers["Content-Security-Policy"] += "; frame-src https://www.google.com/maps"
-        if not draft and route=="/checkout/":
+        if not draft and route=="/checkout/" and not getattr(pos, "LIVE_DEMO", False):
             if __package__:
                 from . import storefront_payments
             else:
@@ -960,11 +1146,12 @@ def install(pos):
     base = "/api/admin/storefront"
     storefront_orders.install(pos, sys.modules[__name__])
     storefront_visitors.install(pos, sys.modules[__name__])
+    storefront_marketing.install(pos, sys.modules[__name__])
     storefront_payments.install(pos, sys.modules[__name__])
 
     def denied():
         actor = staff.CURRENT.get()
-        return pos.DEMO_MODE or not actor or not actor.admin or actor.must_change_password
+        return (pos.DEMO_MODE and not getattr(pos, "LIVE_DEMO", False)) or not actor or not actor.admin or actor.must_change_password
 
     def forbidden():
         return JSONResponse({"error": "Sign in as an administrator to manage the website."}, 403)
@@ -990,6 +1177,10 @@ def install(pos):
     @app.get(base)
     async def storefront_editor():
         return await action(read_model)
+
+    @app.get(base + "/marketing")
+    async def marketing_report():
+        return await action(storefront_marketing.report, pos)
 
     @app.get(base + "/check")
     async def check_storefront():
@@ -1039,8 +1230,8 @@ def install(pos):
         return await action(read_photo)
 
     @app.get(base + "/preview/{path:path}")
-    async def preview_storefront(path: str, q: str = "", width: str = ""):
-        return await action(file_response, pos, "/" + path, draft=True, query=q, width=width)
+    async def preview_storefront(path: str, request: Request, width: str = ""):
+        return await action(file_response, pos, "/" + path, draft=True, query=request.url.query, width=width)
 
 def install_public(pos):
     app = pos.app
@@ -1055,7 +1246,8 @@ def install_public(pos):
 async def public_page(pos, path, request):
     try:
         response = await run_in_threadpool(file_response, pos, path, host=request.url.hostname,
-                                           query=request.url.query, width=request.query_params.get("width", ""))
+                                           query=request.url.query, width=request.query_params.get("width", ""),
+                                           demo_theme=request.query_params.get("theme", request.cookies.get("demo_theme")))
         request.state.storefront_indexable = (
             response.status_code in (200, 308) and "X-Robots-Tag" not in response.headers
         )

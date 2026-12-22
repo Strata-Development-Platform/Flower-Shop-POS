@@ -11,6 +11,7 @@ Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileg
 | `clean` | A new shop | Empty business records and one temporary owner password |
 | `sample` | Private training and evaluation | Fictional records and a temporary owner password. Staff can practice changing records. |
 | `demo` | A public walkthrough | Fictional records and short read-only visitor sessions. Administration and operational writes are disabled. |
+| `live-demo` | A shared interactive demo | A disposable shop with a published website, local practice orders and an hourly reset. |
 
 ### Install and start
 
@@ -31,7 +32,24 @@ In clean or sample mode, open `/setup/network`. Use `admin` and the temporary pa
 
 `run-pos` listens on loopback by default. Run it through your service supervisor and have an HTTPS reverse proxy forward requests to the private upstream. Append `--proxy-headers --forwarded-allow-ips=127.0.0.1` only when the proxy actually connects from that address. If it uses a different address, trust that specific address. Strip client-supplied forwarding headers at the proxy, set the forwarded scheme and client address there, and set request size and connection limits at the edge. Keep the database, gallery files, settings secrets, and original print storage outside the web root.
 
-For the public demo, use its own hostname, service account, database and volume. Deny outbound connections and provide no shop credentials, archives, or printer mounts. Quick-start is the **Open demo** button on `/login`. To reset, generate a new `--demo` database under a new filename, stop the service, switch the active file, and restart. Visitors receive new sessions, and the fictional dates update based on the new seed.
+For both public modes, use a dedicated hostname, service account and storage. Deny outbound connections and provide no shop credentials, archives, or printer mounts.
+
+In the read-only `demo`, quick-start is the **Open demo** button on `/login`. To reset, generate a new `--demo` database under a new filename, stop the service, switch the active file, and restart. Visitors receive new sessions, and the fictional dates update based on the new seed.
+
+### Interactive demo
+
+Install a separate instance from a clean release. Set the public origin to the HTTPS address of the demo host.
+
+```sh
+./install.sh /srv/flower-pos/bellflower --mode live-demo
+POS_STOREFRONT_ORIGIN=https://demo-shop.stratadevplatform.com /srv/flower-pos/bellflower/run-pos
+```
+
+Point the demo hostname at this service through the HTTPS proxy. Verify `/`, `/pos`, a fictional checkout, and both order inboxes. The installer does not change any service or timer. If the old demo has a host restart timer, leave it attached to the old service and avoid scheduling a second reset for the new one.
+
+The launcher owns a single worker. It creates a private temporary shop on startup and replaces it every hour. A restart also starts a fresh hour. Visitors share changes until the next reset. Expect a brief interruption during rotation. Sessions expire, old checkout submissions are refused, and the next page load clears the old cart. The launcher ignores inherited `POS_DB`, gateway credentials, notification settings and session keys. The worker requires a database marked for this mode. Keep the live-demo launcher separate from customer installations.
+
+See [the Bellflower walkthrough](sample-data.md#interactive-shop) for the catalog, order history and simulated order schedule.
 
 ## Existing installations and recovery
 

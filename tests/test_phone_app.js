@@ -143,3 +143,16 @@ test("phone notification controls appear on Android iPhone and iPad mobile brows
     assert.equal(page.calls.includes("permission"), false);
   }
 });
+
+test("the storefront confirmation opens Web Orders only when the staff member has access", async () => {
+  for (const [demo, allowed] of [[true, true], [true, false], [false, true]]) {
+    const page = app({userAgent: "Desktop"});
+    page.context.document.getElementById = id => id === "live-demo-notice" && !demo ? null : page.node(id);
+    const opened = [];
+    page.context.window.location.search = "?notification=web-orders";
+    page.context.mayOpen = tab => tab === "web-orders" && allowed;
+    page.context.show = tab => opened.push(tab);
+    await page.start();
+    assert.deepEqual(opened, demo && allowed ? ["web-orders"] : []);
+  }
+});

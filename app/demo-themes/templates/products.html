@@ -1,0 +1,17 @@
+<article class="product-detail">
+  {% if item.photo_url %}
+  <img src="{{ item.photo_url }}" alt="{{ item.photo_alt }}" fetchpriority="high">
+  {% endif %}
+  <div>
+    <p class="kicker">{{ item.collection }}</p>
+    <h1>{{ item.title }}</h1>
+    <p class="price">{{ item.price_label }}</p>
+    <p>{{ item.description }}</p>
+    {% if item.availability != 'available' %}<p>{{ item.availability_text }}</p>{% endif %}
+    {{ product_action }}
+    <details class="fine-print"><summary>Delivery &amp; pickup</summary><p>{{ shop.delivery }}</p></details>
+    {% if not item.checkout_addon %}
+    <details class="fine-print"><summary>Seasonal substitutions</summary><p>{{ shop.substitutions }}</p></details>
+    {% endif %}
+  </div>
+</article>

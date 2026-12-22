@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS invoice_tax_reviews (
 
 
 def _ensure_aux(db):
+    from .core import card_display
+
     db.executescript(AUX_DDL)
+    db.execute(card_display().IMPORTED_SCHEMA)
 
 
 def _bundle_count(bundle):
@@ -287,6 +290,8 @@ def coverage(data, bundle, cfg, args):
         "cutoff": args.cutoff,
         "input_files": {role: path.name for role, path in bundle.items()},
         "orders_with_detail": sum(bool(o.get("has_detail")) for o in data["orders"]),
+        "masked_order_cards": sum(bool(o.get("imported_card")) for o in data["orders"]),
+        "order_cards_for_review": [o["entity_id"] for o in data["orders"] if o.get("card_review")],
         "order_notes": sum(len(o.get("notes", [])) for o in data["orders"]),
         "order_fields": {
             key: sum(bool(o.get(key)) for o in data["orders"])

@@ -4,10 +4,11 @@
 <section class="bloom-hero focus-{{ shop.bloom_focus|default('') }}">
   {% if shop.bloom_image|default('') == 'shop' and shop.photo_url %}
   <img src="{{ shop.photo_url }}" alt="{{ shop.photo_alt }}" fetchpriority="high">
-  {% else %}<img src="{{ theme.asset_base }}bloom.webp" alt="" fetchpriority="high">{% endif %}
+  {% else %}<img src="{{ theme.asset_base }}bloom.webp" width="1877" height="838" alt="" fetchpriority="high">{% endif %}
   <div><h1>{{ shop.bloom_heading|default('') or 'Let Love Bloom' }}</h1>
     <a href="{{ bloom.target }}">{{ shop.bloom_button|default('') or 'Shop Flowers' }}</a></div>
 </section>
+{{ bloom.local_home|default('') }}
 <details class="bloom-directory"><summary>Browse all collections</summary>{{ collection_menu }}</details>
 {% else %}
 <section class="welcome{% if not shop.photo_url and not photo %} plain{% endif %}">

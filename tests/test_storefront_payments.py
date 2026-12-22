@@ -132,8 +132,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         body={"items":[{"sku":"VASE", "variant":"", "price":"10.00", "qty":1}]}
         with self.connect() as db:
             db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
-            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER)")
-            db.execute("INSERT INTO catalog VALUES('VASE',1)")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT,disabled INTEGER DEFAULT 0)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock',0)")
             db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[item]}),))
             self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
             item["availability"]="sold-out"
@@ -173,8 +173,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         from app import inventory_reservations
         key='a'*32
         with self.connect() as db:
-            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
-            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock')")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT,disabled INTEGER DEFAULT 0)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock',0)")
             inventory_reservations.reserve(db, 'card:'+key, {'VASE':1})
             db.execute("""INSERT INTO gateway_payment_attempts(id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
                        VALUES('attempt',?,'cardpointe','merchant','production',1000,'7',?,'uncertain','now','now')""", (key, 'a'*64))
@@ -201,8 +201,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
         with self.connect() as db:
             db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
-            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
-            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock')")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT,disabled INTEGER DEFAULT 0)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock',0)")
             db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({'products':[{'sku':'VASE','availability':'available','order_url':'','price_cents':1000,'sizes':[]}]}),))
         async def preflight_failure(*args, **kwargs):
             with self.connect() as db:

@@ -23,6 +23,18 @@ def require(condition, message):
         raise OpError(message)
 
 
+def card_display():
+    """Use the POS allowlist and schema even when running the standalone CLI."""
+    import sys
+
+    root = str(Path(__file__).resolve().parents[3])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from app import card_display as module
+
+    return module
+
+
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
 
