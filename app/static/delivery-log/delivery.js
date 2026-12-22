@@ -121,6 +121,10 @@ function renderRoutes(routes, notices, otherDay) {
   }
 }
 
+function proofSource(stop) {
+  return stop.paper_id ? "paper/" + stop.paper_id : "order/" + stop.entity_id;
+}
+
 function stopCard(stop) {
   const card = node("article", "", "panel stop");
   const delivered = stop.outcome === "delivered";
@@ -155,18 +159,17 @@ function stopCard(stop) {
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
   const actions = node("div", "", "toolbar");
-  if (stop.address) actions.append(mapLink(stop.address));
   if (delivered) {
-    const source = stop.paper_id ? "paper/" + stop.paper_id : "order/" + stop.entity_id;
     for (const kind of ["photo", "signature"]) {
       if (!stop["has_" + kind]) continue;
-      const link = node("a", kind === "photo" ? "Photo" : "Signature", "link secondary");
-      link.href = "/delivery-log/api/proof/" + source + "/" + kind;
-      link.target = "_blank";
-      link.rel = "noopener";
-      actions.append(link);
+      const button = node("button", "View " + kind);
+      button.type = "button";
+      button.setAttribute("aria-haspopup", "dialog");
+      button.onclick = () => openProofViewer(stop, orderLabel, kind);
+      actions.append(button);
     }
   }
+  if (stop.address) actions.append(mapLink(stop.address));
   if (!delivered) {
     const button = node("button", "Mark delivered");
     button.type = "button";
@@ -185,6 +188,8 @@ function stopCard(stop) {
 }
 
 function loggedOut() {
+  closeProofViewer();
+  byId("delivered-group").open = false;
   checkedSharingOnOpen = false;
   scheduleRows = [];
   listSelect.replaceChildren(new Option("Master delivery list", ""));
@@ -214,10 +219,102 @@ function showList() {
   const rows = listSelect.value ? scheduleRows.filter(stop => (stop.list_id || stop.route) === Number(listSelect.value)) : scheduleRows;
   renderStops("pending-stops", rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries in this list.");
   const delivered = rows.filter(stop => stop.outcome === "delivered");
+  if (viewedProof && !delivered.some(stop =>
+    stop["has_" + viewedProof.kind] && proofSource(stop) === viewedProof.source)) {
+    closeProofViewer();
+  }
   byId("delivered-title").textContent = "Delivered (" + delivered.length + ")";
   renderStops("delivered-stops", delivered, "No completed deliveries in this list.");
 }
 listSelect.onchange = showList;
+
+const viewerDialog = byId("proof-viewer"), viewerFrame = byId("proof-viewer-frame");
+const viewerStatus = byId("proof-viewer-status"), viewerZoom = byId("zoom-proof-viewer");
+const viewerRetry = byId("retry-proof-viewer");
+let viewedProof, viewerRequest;
+
+function releaseDeliveryImage() {
+  viewerRequest?.abort();
+  viewerRequest = null;
+  const image = viewerFrame.firstElementChild;
+  if (image) URL.revokeObjectURL(image.src);
+  viewerFrame.replaceChildren();
+}
+function clearProofViewer() {
+  releaseDeliveryImage();
+  viewedProof = null;
+  byId("proof-viewer-stop").textContent = viewerStatus.textContent = "";
+}
+function closeProofViewer() {
+  if (viewerDialog.open) viewerDialog.close();
+  clearProofViewer();
+}
+async function loadProofImage() {
+  const {source, kind} = viewedProof;
+  releaseDeliveryImage();
+  const request = new AbortController();
+  viewerRequest = request;
+  const current = () => viewerDialog.open && !request.signal.aborted;
+  viewerFrame.classList.remove("zoomed");
+  viewerFrame.hidden = viewerZoom.hidden = viewerRetry.hidden = true;
+  viewerZoom.textContent = "Zoom in";
+  viewerRetry.textContent = "Retry " + kind;
+  viewerStatus.textContent = `Loading ${kind}…`;
+  function failed() {
+    if (!current()) return;
+    releaseDeliveryImage();
+    viewerStatus.textContent = `Couldn’t load this ${kind}. Check your connection and try again.`;
+    viewerRetry.hidden = false;
+  }
+  try {
+    // Recheck driver access every time, even if this device previously viewed the image.
+    const response = await fetch(`/delivery-log/api/proof/${source}/${kind}`, {
+      cache: "no-store", redirect: "error", signal: request.signal
+    });
+    if (!current()) return;
+    if (response.status === 401) {
+      loggedOut();
+      message(`Enter your delivery code again to view this ${kind}.`, true);
+      return;
+    }
+    if (response.status === 403 || response.status === 404) {
+      closeProofViewer();
+      message(`This delivery ${kind} is no longer available.`, true);
+      void refreshStops({keepMessage: true});
+      return;
+    }
+    if (!response.ok) return failed();
+    const blob = await response.blob();
+    if (!current()) return;
+    if (!blob.type.startsWith("image/")) return failed();
+    const image = new Image();
+    image.alt = "Saved delivery " + kind;
+    image.onload = () => {
+      if (!current()) return;
+      viewerStatus.textContent = "";
+      viewerFrame.hidden = viewerZoom.hidden = false;
+    };
+    image.onerror = failed;
+    image.src = URL.createObjectURL(blob);
+    viewerFrame.append(image);
+  } catch { failed(); }
+}
+function openProofViewer(stop, label, kind) {
+  viewedProof = {source: proofSource(stop), kind};
+  byId("proof-viewer-heading").textContent = "Delivery " + kind;
+  byId("proof-viewer-stop").textContent = [label, stop.recipient].filter(Boolean).join(" · ");
+  viewerDialog.showModal();
+  loadProofImage();
+}
+viewerZoom.onclick = () => {
+  const zoomed = viewerFrame.classList.toggle("zoomed");
+  viewerZoom.textContent = zoomed ? "Fit " + viewedProof.kind : "Zoom in";
+  viewerFrame.scrollTo(0, 0);
+};
+viewerRetry.onclick = loadProofImage;
+byId("close-proof-viewer").onclick = closeProofViewer;
+viewerDialog.addEventListener("close", () => { if (!viewerDialog.open) clearProofViewer(); });
+window.addEventListener("pagehide", closeProofViewer);
 
 async function refreshStops({keepMessage = false} = {}) {
   const request = ++stopRequest;
@@ -431,7 +528,7 @@ byId("complete").onsubmit = async event => {
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
     let endpoint;
     if (proofMode === "add") {
-      endpoint = "proof/" + (activeStop.paper_id ? "paper/" + activeStop.paper_id : "order/" + activeStop.entity_id);
+      endpoint = "proof/" + proofSource(activeStop);
     } else if (activeStop.paper_stop_id) {
       endpoint = "paper-stops/" + activeStop.paper_stop_id + "/delivered";
     } else {
@@ -458,8 +555,12 @@ byId("complete").onsubmit = async event => {
       result = await api(endpoint, {...data, without_location: true});
     }
     dialog.close();
+    const saved = proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.";
+    const proof = demoDelivery ? "sample photo and signature" :
+      [photo && "photo", data.signature && "signature"].filter(Boolean).join(" and ");
+    if (proof && !result.already_delivered) byId("delivered-group").open = true;
     message(result.already_delivered ? "This stop was already marked delivered." :
-      proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.");
+      saved + (proof ? " View the " + proof + " under Delivered." : ""));
   } catch (error) {
     byId("proof-error").textContent = error.message;
   } finally {

@@ -1,15 +1,32 @@
 "use strict";
 
+// A gallery selection may be backed by the phone's photo provider. Keep the
+// picker alive through this read, and support browsers with only FileReader.
+async function readPhotoBytes(blob) {
+  if (blob.arrayBuffer) {
+    try { return await blob.arrayBuffer(); } catch { /* Retry with FileReader below. */ }
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(new Error(
+      "Download this photo to your phone first, then choose it again or tap Take photo."));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 // Check dimensions before a phone allocates a full-resolution pixel buffer.
 // Only read the header, even for a malformed or metadata-heavy file.
 async function deliveryPhotoSize(file) {
   if (file.size > 24 * 1024 * 1024) throw new Error("Choose a photo under 24 MB.");
-  const bytes = new DataView(await file.slice(0, 512 * 1024).arrayBuffer());
-  let width, height, jpeg = false;
+  const bytes = new DataView(await readPhotoBytes(file.slice(0, 512 * 1024)));
+  let width, height, type;
   if (bytes.byteLength >= 24 && bytes.getUint32(0) === 0x89504e47 && bytes.getUint32(12) === 0x49484452) {
+    type = "image/png";
     width = bytes.getUint32(16);
     height = bytes.getUint32(20);
   } else if (bytes.byteLength >= 30 && bytes.getUint32(0) === 0x52494646 && bytes.getUint32(8) === 0x57454250) {
+    type = "image/webp";
     switch (bytes.getUint32(12)) {
       case 0x56503858: // VP8X
         width = (bytes.getUint32(24, true) & 0xffffff) + 1;
@@ -26,7 +43,7 @@ async function deliveryPhotoSize(file) {
         height = bytes.getUint16(28, true) & 0x3fff;
     }
   } else if (bytes.byteLength >= 2 && bytes.getUint16(0) === 0xffd8) {
-    jpeg = true;
+    type = "image/jpeg";
     let pos = 2;
     while (pos + 9 <= bytes.byteLength && bytes.getUint8(pos++) === 0xff) {
       while (pos < bytes.byteLength && bytes.getUint8(pos) === 0xff) pos++;
@@ -42,10 +59,10 @@ async function deliveryPhotoSize(file) {
     }
   }
   if (!width || !height) throw new Error("Choose a readable JPEG, PNG or WebP photo.");
-  if (width * height > (jpeg ? 64000000 : 16000000) || Math.max(width, height) > 16384) {
+  if (width * height > (type === "image/jpeg" ? 64000000 : 16000000) || Math.max(width, height) > 16384) {
     throw new Error("This photo is too large. Take a photo here or choose a smaller one.");
   }
-  return {width, height};
+  return {width, height, type};
 }
 
 function photoDimensions(width, height) {
@@ -59,6 +76,7 @@ async function deliveryJpeg(source, width, height, release) {
     try {
       Object.assign(canvas, photoDimensions(width, height));
       const context = canvas.getContext("2d");
+      if (!context) throw new Error("The phone is low on memory. Close other apps or choose a smaller photo.");
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(source, 0, 0, canvas.width, canvas.height);
@@ -76,19 +94,37 @@ async function deliveryJpeg(source, width, height, release) {
 }
 
 async function prepareDeliveryPhoto(file) {
-  const {width, height} = await deliveryPhotoSize(file);
+  const {width, height, type} = await deliveryPhotoSize(file);
+  const {width: resizeWidth} = photoDimensions(width, height);
+  let bitmap;
   if (typeof createImageBitmap === "function") {
     // One resize axis preserves the aspect ratio, including EXIF-rotated photos.
-    const bitmap = await createImageBitmap(file, {
-      imageOrientation: "from-image", resizeWidth: photoDimensions(width, height).width, resizeQuality: "medium"
-    });
-    return deliveryJpeg(bitmap, bitmap.width, bitmap.height, () => bitmap.close());
+    try {
+      bitmap = await createImageBitmap(file, {imageOrientation: "from-image", resizeWidth, resizeQuality: "medium"});
+    } catch { /* Some phone browsers reject the resize options or a gallery-backed File. */ }
   }
-  if (width * height > 12600000) throw new Error("Choose a smaller photo for this browser.");
-  const url = URL.createObjectURL(file), image = new Image();
+  if (bitmap) return deliveryJpeg(bitmap, bitmap.width, bitmap.height, () => bitmap.close?.());
+
+  // Use the detected format even if the gallery sent a blank or incorrect MIME type.
+  // Don't fall back to a full-resolution decode for a very large image.
+  const large = width * height > 12600000;
+  if (large && typeof createImageBitmap !== "function") throw new Error("Choose a smaller photo for this browser.");
+  const copy = new Blob([await readPhotoBytes(file)], {type});
+  if (large) {
+    try {
+      bitmap = await createImageBitmap(copy, {resizeWidth});
+    } catch {
+      throw new Error("This phone couldn’t resize the photo. Choose a smaller copy or tap Take photo.");
+    }
+    return deliveryJpeg(bitmap, bitmap.width, bitmap.height, () => bitmap.close?.());
+  }
+  const url = URL.createObjectURL(copy), image = new Image();
   try {
-    image.src = url;
-    await image.decode();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error("This photo couldn’t be opened. Save a JPEG copy or tap Take photo."));
+      image.src = url;
+    });
     return await deliveryJpeg(image, image.naturalWidth, image.naturalHeight, () => image.removeAttribute("src"));
   } finally {
     URL.revokeObjectURL(url);
@@ -157,7 +193,7 @@ function bindDeliveryPhoto(byId, onChange) {
       if (current !== revision) return;
       busy = false;
       failed = true;
-      update(error.name === "Error" ? error.message : "Cannot read this photo. Try another JPEG, PNG or WebP.", true);
+      update(error.name === "Error" ? error.message : "Save this photo to your phone, then choose it again or tap Take photo.", true);
     }
   }
   remove.onclick = reset;
@@ -165,8 +201,10 @@ function bindDeliveryPhoto(byId, onChange) {
   for (const input of [native, picker]) {
     input.onchange = () => {
       const file = input.files[0];
-      input.value = "";
-      if (file && !busy && !shooting) return prepare(() => prepareDeliveryPhoto(file));
+      if (!file || busy || shooting) return;
+      return prepare(() => prepareDeliveryPhoto(file)).finally(() => {
+        if (input.files[0] === file) input.value = "";
+      });
     };
   }
   camera.onclick = async () => {

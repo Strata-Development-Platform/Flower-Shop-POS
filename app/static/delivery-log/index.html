@@ -50,7 +50,7 @@
         <section class="stop-group" aria-labelledby="pending-title">
           <h2 id="pending-title">Deliveries to complete</h2><div id="pending-stops"></div>
         </section>
-        <details class="panel">
+        <details class="panel" id="delivered-group">
           <summary id="delivered-title">Delivered</summary><div id="delivered-stops"></div>
         </details>
         <details class="panel" id="route-tools">
@@ -72,6 +72,17 @@
     </details>
   </main>
   <!-- site-credits -->
+  <dialog id="proof-viewer" aria-labelledby="proof-viewer-heading" aria-describedby="proof-viewer-stop">
+    <div class="toolbar">
+      <h2 id="proof-viewer-heading">Delivery proof</h2>
+      <button type="button" id="close-proof-viewer" class="secondary" autofocus>Close</button>
+    </div>
+    <p id="proof-viewer-stop"></p>
+    <p id="proof-viewer-status" class="muted" role="status"></p>
+    <div id="proof-viewer-frame" hidden></div>
+    <button type="button" id="zoom-proof-viewer" class="secondary" hidden>Zoom in</button>
+    <button type="button" id="retry-proof-viewer" hidden>Retry</button>
+  </dialog>
   <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>

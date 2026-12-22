@@ -1286,7 +1286,7 @@ test("driver adds a pending paper ticket from a custom list and completes it on 
   function element() {
     const events = {};
     return {value: "", children: [], classList: {toggle() {}}, hidden: false,
-      getContext: () => ({fillRect() {}}), reset() {},
+      getContext: () => ({fillRect() {}}), reset() {}, setAttribute(name, value) { this[name] = value; },
       addEventListener(name, fn) { events[name] = fn; },
       replaceChildren(...items) { this.children = items; },
       append(...items) { this.children.push(...items); }, prepend(child) { this.children.unshift(child); },
@@ -1349,6 +1349,10 @@ test("driver adds a pending paper ticket from a custom list and completes it on 
   assert.equal(calls[1].data.photo, "photo-at-door");
   assert.equal(calls[1].data.signature, null);
   assert.equal(get("delivered-title").textContent, "Delivered (1)");
+  assert.equal(get("delivered-group").open, true);
+  const viewPhoto = get("delivered-stops").children[0].children.at(-1).children[0];
+  assert.equal(viewPhoto.textContent, "View photo");
+  assert.equal(viewPhoto["aria-haspopup"], "dialog");
 });
 
 test("driver proof prompts on missing GPS and only omits it after confirmation", async () => {
