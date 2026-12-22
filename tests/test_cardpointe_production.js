@@ -231,3 +231,17 @@ test("offline recovery cannot forget an original payment whose evidence is unava
     {preflight:'/api/register/cardpointe/production/preflight',submit:'/api/register/cardpointe/production/submit'}),/no verified processor record/);
   assert.equal(store.get('pos-cardpointe-unresolved-reference'),key);
 });
+
+test('administrator resolution releases only the exact saved reference and never resends payment',async()=>{
+  const {checkout,recoveryNotice,store}=app(key);
+  const api={get:async url=>url.includes('/context')?{enabled:true,unresolved:[]}:
+    {checkout_key:key,status:'not_processed'},post:async()=>assert.fail('No submission allowed')};
+  assert.match(await recoveryNotice(api,'order'),/administrator confirmed/);
+  assert.equal(store.size,0);
+  await assert.rejects(checkout({request_key:key},api,routes),e=>e.notSent && /start a new payment/.test(e.message));
+  const other=app(key);
+  await other.recoveryNotice({get:async()=>({enabled:true,checkout_key:old,status:'not_processed'})},'order');
+  await assert.rejects(other.checkout({request_key:key},{get:async()=>({enabled:true,checkout_key:old,status:'not_processed'}),
+    post:async()=>assert.fail('No submission allowed')},routes),e=>e.uncertain);
+  assert.equal(other.store.size,1);
+});

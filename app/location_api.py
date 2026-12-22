@@ -1095,6 +1095,8 @@ def register_collections(app, pos, data, user, audit):
                 return error("Integrated payment requires the verified payment service.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
+                if pos.gateway_attempts.closed(con, key):
+                    return error("Payment reference closed. Review the balance and use a new reference.",409)
                 active=con.execute("SELECT id,status,ledger_key FROM gateway_payment_attempts WHERE checkout_key=? AND environment=?",(key,gateway_environment)).fetchall()
                 if active and (len(active)!=1 or approved_gateway_attempt!=active[0][0]):
                     return error("Resolve the existing electronic payment before recording this collection.",409)
@@ -1187,7 +1189,8 @@ def register_collections(app, pos, data, user, audit):
         if denied:=await pos.guard(request): return denied
         if denied:=pos.production_payment_guard(request,"collect"): return denied
         try:
-            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+            result = await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+            return await run_in_threadpool(pos.remember_production_quote, result, "collection")
         except (ValueError,pos.DecimalException) as exc:
             return error(str(exc))
 
@@ -1195,11 +1198,14 @@ def register_collections(app, pos, data, user, audit):
     async def production_collection_payment(customer_id: str,request: Request):
         if denied:=await pos.guard(request): return denied
         if denied:=pos.production_payment_guard(request,"collect"): return denied
+        payload = {}
         try:
-            body,token,expiry=pos.production_payment_payload(await data(request))
-            return await run_in_threadpool(pos.production_collection_submit,customer_id,body,user(),token,expiry,request.query_params.get("terminal")=="1")
+            payload = await data(request)
+            body,token,expiry=pos.production_payment_payload(payload)
+            result = await run_in_threadpool(pos.production_collection_submit,customer_id,body,user(),token,expiry,request.query_params.get("terminal")=="1")
         except (ValueError,pos.DecimalException) as exc:
-            return error(str(exc))
+            result = error(str(exc))
+        return await run_in_threadpool(pos.record_production_failure, result, payload.get("checkout"), "collection")
 
     # Private adapters for the qualified production orchestration service.
     pos.gateway_account_preflight=collection_sandbox_preflight

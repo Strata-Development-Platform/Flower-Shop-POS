@@ -369,21 +369,26 @@ def install(pos):
         prepared=checkout_input(await json_object(request,128*1024),sandbox=True)
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
-        return await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
+        result = await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
             retail_taken=taken,gateway_preflight=True)
+        return await run_in_threadpool(pos.remember_production_quote, result, "register")
 
     @pos.app.post('/api/register/cardpointe/production/submit')
     async def production_retail_payment(request: Request):
         if denied:=await pos.guard(request): return denied
         if denied:=pos.production_payment_guard(request,"sell",pos_checkout=True,require_enabled=False): return denied
+        payload = await json_object(request,128*1024)
         try:
-            raw,token,expiry=pos.production_payment_payload(await json_object(request,128*1024))
-        except ValueError as exc: return fail(str(exc))
+            raw,token,expiry=pos.production_payment_payload(payload)
+        except ValueError as exc:
+            return await run_in_threadpool(pos.record_production_failure, fail(str(exc)), payload.get("checkout"), "register")
         prepared=checkout_input(raw,sandbox=True,cardpointe_recovery='production' if token is None and expiry is None else None)
-        if isinstance(prepared,Response): return prepared
+        if isinstance(prepared,Response):
+            return await run_in_threadpool(pos.record_production_failure, prepared, raw, "register")
         body,method,pickup,taken=prepared
         result=await pos.production_order_submit(request,body,token,expiry,recovery_body=raw,retail_checkout=True,
             retail_pickup=pickup,retail_taken=taken)
-        if isinstance(result,Response): return result
+        if isinstance(result,Response):
+            return await run_in_threadpool(pos.record_production_failure, result, raw, "register")
         return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}
 
