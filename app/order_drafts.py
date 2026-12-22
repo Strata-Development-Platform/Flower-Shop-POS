@@ -11,7 +11,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS order_intake_drafts (
 )"""
 FIELDS = {
     "f-request", "f-fulfillment", "f-ddate", "f-pickup-time", "f-fsn", "f-suffix",
-    "intake-designer", "f-sender", "f-sender-phone", "f-sender-attention", "f-sender-email",
+    "intake-designer", "intake-employee", "f-sender", "f-sender-phone", "f-sender-attention", "f-sender-email",
     "f-phone-home", "f-phone-cell", "f-recipient", "f-recipient-phone", "f-recipient-email",
     "f-address-type", "f-occasion", "f-instructions", "f-card", "f-ack",
     "f-delivery", "f-wireoutfee", "f-tip", "f-tax-exempt-id", "f-order-discount",

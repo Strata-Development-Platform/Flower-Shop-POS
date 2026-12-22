@@ -1,13 +1,12 @@
-"""Order taker preferences and in-store pickup scheduling."""
+"""Order attribution and in-store pickup scheduling."""
 
 from datetime import date, time
 import re
 
 if __package__:
-    from . import financials, staff
+    from . import financials
 else:
     import financials
-    import staff
 
 
 if __package__:
@@ -45,6 +44,7 @@ def repair_hand_deliveries(con):
 
 def migrate(con):
     repair_hand_deliveries(con)
+    # Keep the legacy table for backups. New tickets always start with the signed-in user.
     con.execute("""CREATE TABLE IF NOT EXISTS order_taker_preferences (
         administrator INTEGER NOT NULL REFERENCES staff_accounts(id),
         location INTEGER NOT NULL REFERENCES locations(id),
@@ -54,33 +54,20 @@ def migrate(con):
 
 
 def taker_choices(con, user):
-    sales_roles = sorted(role for role, permissions in staff.ROLE_PERMISSIONS.items() if "sell" in permissions)
-    slots = ",".join("?" for _ in sales_roles)
-    employees = [dict(row) for row in con.execute(f"""SELECT a.id,a.name FROM staff_accounts a
-        WHERE a.active AND (a.company_role IN ('owner','admin') OR EXISTS (
-            SELECT 1 FROM staff_locations s WHERE s.staff_id=a.id AND s.location_id=? AND s.grant_name IN ({slots})
-        )) ORDER BY a.name COLLATE NOCASE,a.id""", (user.location, *sales_roles))]
-    saved = con.execute("SELECT employee FROM order_taker_preferences WHERE administrator=? AND location=?",
-                        (user.id, user.location)).fetchone()
-    selected = saved[0] if saved and any(row["id"] == saved[0] for row in employees) else None
-    return {"employees": employees, "selected_id": selected}
+    # Attribution is company-wide and does not grant the selected person's permissions.
+    employees = [dict(row) for row in con.execute(
+        "SELECT id,name FROM staff_accounts WHERE active=1 ORDER BY name COLLATE NOCASE,id")]
+    return {"employees": employees, "selected_id": user.id}
 
 
-def selected_taker(choices, employee_id):
-    if type(employee_id) is int:
-        for employee in choices["employees"]:
-            if employee["id"] == employee_id:
-                return employee
-    raise ValueError("Choose an active employee who can take orders at this location.")
-
-
-def save_taker(con, user, employee_id):
-    choices = taker_choices(con, user)
-    selected_taker(choices, employee_id)
-    con.execute("""INSERT INTO order_taker_preferences(administrator,location,employee) VALUES(?,?,?)
-        ON CONFLICT(administrator,location) DO UPDATE SET employee=excluded.employee""",
-                (user.id, user.location, employee_id))
-    return choices["selected_id"]
+def taker_name(con, user, employee_id):
+    if employee_id is None or employee_id == "":
+        return user.name
+    if type(employee_id) is int and 0 < employee_id < 2**63:
+        row = con.execute("SELECT name FROM staff_accounts WHERE id=? AND active=1", (employee_id,)).fetchone()
+        if row:
+            return row["name"]
+    raise ValueError("Choose an active employee or use your own name.")
 
 
 def is_pickup(order):

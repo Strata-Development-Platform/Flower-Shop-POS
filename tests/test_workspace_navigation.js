@@ -562,6 +562,32 @@ function takeOrderPaymentFields() {
   return {context, nodes};
 }
 
+test("Take Order credits the signed-in user unless a different employee is chosen on this ticket", async () => {
+  const {context, nodes} = takeOrderPaymentFields();
+  context.activeStaff = {staff_id: 102, name: "Riley & Co", admin: false};
+  context.jget = async url => {
+    assert.equal(url, "/api/order-taker");
+    return {selected_id: 103, employees: [{id:103,name:"Casey <Design>"},{id:102,name:"Riley & Co"}]};
+  };
+  const options = await context.orderTakerOptions();
+  assert.equal(options, '<option value="102" selected>Riley &amp; Co</option><option value="103">Casey &lt;Design&gt;</option>');
+  assert.doesNotMatch(source, /jpost\("\/api\/order-taker"|id="intake-employee"[^>]*required/);
+  nodes.set("#intake-employee", {value:"103"});
+  assert.equal(context.orderTakerFields().employee_id, 103);
+  context.jget = async () => { throw new Error("Unavailable"); };
+  assert.equal(await context.orderTakerOptions(), '<option value="102" selected>Riley &amp; Co</option>');
+  nodes.set("#p-method", {value:"cash", dataset:{}});
+  nodes.get("#p-amount").value = "15";
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  for (const employee of [{value:"102"}, {value:""}, {value:"",disabled:true}, null]) {
+    nodes.set("#intake-employee", employee);
+    assert.equal("employee_id" in context.orderTakerFields(), false);
+    assert.equal(context.checkoutRequirements().length, 0);
+    context.setOrderSaveDisabled(false);
+    assert.equal(nodes.get("#save-order").disabled, false);
+  }
+});
+
 test("Take Order shows the card fee choice before pricing and keeps it through edits", async () => {
   const {context, nodes} = takeOrderPaymentFields();
   const method = nodes.get("#p-method"), waiver = nodes.get("#p-waive-fee");
@@ -3420,10 +3446,12 @@ test("order draft autosave persists only allowed fields and flushes before leavi
   const root={isConnected:true};
   context.attachIntakeDraft(root);
   controls["#f-sender"].value="Updated buyer";
+  controls["#intake-employee"]={value:"103"};
   assert.equal(await context.leaveIntakeDraft(),true);
   assert.equal(calls.length,1);
   assert.equal(calls[0].method,"PUT");
   assert.equal(calls[0].body.payload.fields["f-sender"],"Updated buyer");
+  assert.equal(calls[0].body.payload.fields["intake-employee"],"103");
   assert.deepEqual(calls[0].body.payload.items,[{name:"Roses",qty:1,price:"25"}]);
   assert.equal(calls[0].body.payload.fields["p-amount"],undefined);
   assert.equal(calls[0].body.payload.fields["p-check-number"],undefined);

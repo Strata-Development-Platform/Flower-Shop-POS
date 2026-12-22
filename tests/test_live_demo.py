@@ -329,6 +329,23 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert login.headers["location"] == "/pos"
     admin = client.cookies[main.COOKIE]
     assert client.get("/api/staff/session").json()["admin"]
+    def take_order(actor):
+        choices = client.get("/api/order-taker").json()
+        assert choices["selected_id"] == actor
+        names = {row["id"]: row["name"] for row in choices["employees"]}
+        sale = dict(order_type="Walk-In / Taken", delivery_date="2026-12-21", payment_method="cash",
+                    sender_name="Example Buyer", sender_phone="8035550100", sender_address="1 Example Street",
+                    items=[{"name":"Sample bouquet","price":"25","qty":1}], delivery_charge="0")
+        total = post("/api/orders/quote", **sale)["grand_total"]
+        for fields in ({}, {"employee_id": 103}):
+            order = post("/api/orders", **sale, **fields, payment={"method":"cash","amount":str(total)})
+            saved = client.get("/api/order/" + str(order["entity_id"])).json()
+            assert saved["employee"] == names[fields.get("employee_id", actor)]
+            assert saved["total_paid"] == total
+        assert client.get("/api/order-taker").json()["selected_id"] == actor
+        assert client.put("/api/order-taker", json={"employee_id":103}).status_code == 403
+
+    take_order(101)
     assert "Switch role" in client.get("/pos").text
     assert "Delivery Driver" in client.get("/login?switch=1").text
     for path in ["/api/admin/staff", "/api/admin/registers", "/api/admin/locations", "/api/admin/delivery-log",
@@ -379,6 +396,7 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert main.current_staff(admin) is None
     session = client.get("/api/staff/session").json()
     assert not session["admin"] and {"time_self", "drive", "orders", "sell"} <= set(session["permissions"]), session
+    take_order(102)
     assert session["demo_generation"] and session["demo_generation"] == client.get("/api/register/context").json()["demo_generation"]
     check_notifications("garden-chimes", 35)
     assert not ({"approvals", "branch_settings", "approve_refunds", "time_approve"} & set(session["permissions"]))

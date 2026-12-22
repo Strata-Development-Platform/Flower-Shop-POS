@@ -108,6 +108,8 @@ Open a proposal and choose **Email proposal** to review the customer's address, 
 
 **Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. House Account creates a receivable.
 
+**Order taken by** defaults to your signed-in name on each new order. You can credit any active staff member in the shop, including staff at another location. This choice stays with that order and its draft. The audit log records who actually entered the order. If the employee list is unavailable, you can continue under your own name.
+
 In **Take Order**, Cash, Check, integrated credit, **Credit (Offline / Terminal)** and custom payments all require a positive amount. Enter the amount or select **Use full balance**. If the amount is blank when you complete the order, the POS asks whether to use the full balance, including any applicable card fee and tax. Choose **OK** to continue or **Cancel** to return to the amount field. An entered amount skips that prompt. Check **Due after payment** before completing a partial payment. Reports keep each payment under its original method.
 
 - For cash, enter the amount to apply to the order in **Payment amount**. Enter any larger amount handed over in **Cash received** to calculate change.
