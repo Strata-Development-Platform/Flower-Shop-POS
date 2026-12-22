@@ -8,6 +8,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS payment_types (
     code TEXT PRIMARY KEY, name TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
 )"""
+SPLIT = "split"
 HOUSE = "house_account"
 COD = "cod"
 WRITE_OFF = "write_off"
@@ -149,6 +150,10 @@ def checkout_method(db, body, *, required=False):
         raise ValueError("Select a payment type before completing the order.")
     if method == HOUSE:
         raise ValueError("Use Charge to House Account to bill a customer account.")
+    if method == SPLIT:
+        if payment is not None or "ha" in str(body.get("channel_suffix") or "").lower().split("-"):
+            raise ValueError("Record each split payment separately on the saved ticket.")
+        return SPLIT
     if method == WRITE_OFF:
         if payment is not None or "ha" in str(body.get("channel_suffix") or "").lower().split("-"):
             raise ValueError("Write-off orders cannot accept a payment or charge a house account.")
@@ -166,6 +171,8 @@ def checkout_method(db, body, *, required=False):
 def label(db, code):
     if code is None:
         return None
+    if code == SPLIT:
+        return "Split Payment"
     if code == WRITE_OFF:
         return "Write Off"
     if code == COD:

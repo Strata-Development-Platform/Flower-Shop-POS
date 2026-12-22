@@ -117,6 +117,15 @@ def qr_commands(settings):
                 bitmap.tobytes() + b"\n\n\n\x1ba\x00")
 
 
+def split_lines(order):
+    if order.get("payment_method") == "split":
+        for p in order.get("payments", ()):
+            label = p["method_label"]
+            if p.get("check_number"):
+                label += " #" + p["check_number"]
+            yield label, p["amount"]
+
+
 def browser_receipt(settings, *, order=None, activity=None):
     def e(value):
         return escape(str(value if value is not None else ""))
@@ -186,7 +195,10 @@ def browser_receipt(settings, *, order=None, activity=None):
     width = width if width in {"58", "80"} else "80"
     footer = f"<p>Paid by {e(method)}</p>" if method and (activity is not None or (cents(finance["paid"]) or 0) > 0) else ""
     if order:
-        footer += "".join(f"<p>{e(label)}</p>" for label in order.get("card_labels", ()))
+        if order.get("payment_method") == "split":
+            footer += "".join(f"<p>{e(label)} · {money(value)}</p>" for label,value in split_lines(order))
+        else:
+            footer += "".join(f"<p>{e(label)}</p>" for label in order.get("card_labels", ()))
         if code := review_code(settings):
             from base64 import b64encode
             footer += ('<p>Share your experience on Google<br><img alt="Review QR code" width="140" '
@@ -318,8 +330,12 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
         if not order.get("account_payment"):
             amount_line("Total received", (order["financial"].get("paid") or 0) + order["store_credit_issued"])
     if order is not None:
-        for label in order.get("card_labels", ()):
-            add(label)
+        if order.get("payment_method") == "split":
+            for label,value in split_lines(order):
+                amount_line(label,value)
+        else:
+            for label in order.get("card_labels", ()):
+                add(label)
     if order is not None and order.get("check_number"):
         add(f"Check # {order['check_number']}")
     if order is not None and order.get('cash_received_cents') is not None:

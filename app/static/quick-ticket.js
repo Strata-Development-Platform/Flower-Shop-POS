@@ -118,7 +118,8 @@ async function openQuickTicketEntry() {
   function ensureNext(row) {if(row===items.lastElementChild&&row.querySelector('[data-item-name]').value.trim()&&row.querySelector('[data-item-price]').value!=='')addLine();}
   function payment() {
     const house=el('method').value==='house_account';
-    if(house)el('payment_state').value='house';
+    if(el('method').value==='split')el('payment_state').value='unpaid';
+    else if(house)el('payment_state').value='house';
     else if(el('payment_state').value==='house')el('payment_state').value='unpaid';
     const paid=el('payment_state').value==='paid';
     for(const node of dialog.querySelectorAll('[data-qt-paid]'))node.hidden=!paid;
@@ -157,6 +158,10 @@ async function openQuickTicketEntry() {
       say('Saving ticket…');
       const result=await batch.save(body=>api('/api/quick-ticket/checkout',body),payload);
       if(!result)return;
+      if(el('method').value==='split'){
+        try{await SplitPayments.order(result.entity_id,{get:api,post:api},context);}
+        catch(error){toast("Ticket saved. Open the ticket to finish payment. "+error.message,false);}
+      }
       dialog.querySelector('[data-qt-count]').textContent=`${batch.count} ticket${batch.count===1?'':'s'} saved this session`;
       const recent=dialog.querySelector('[data-qt-recent]');recent.hidden=false;recent.replaceChildren();
       for(const saved of batch.saved.slice(0,5)){const link=document.createElement('a');link.href='/pos?register-ticket='+saved.entity_id;link.target='_blank';link.rel='noopener';link.textContent='Open ticket '+saved.increment_id+(saved.paper_number?' · paper '+saved.paper_number:'');recent.append(link);}
@@ -189,6 +194,7 @@ async function openQuickTicketEntry() {
   try {
     const [settings,shortcuts]=await Promise.all([api('/api/register/context'),api('/api/shortcuts')]);context=settings;
     for(const choice of context.payment_types.rows.filter(p=>p.active))el('method').append(new Option(choice.name,choice.code));
+    el('method').append(new Option('Split Payment','split'));
     for(const occasion of shortcuts.occasions||[])el('occasion').append(new Option(occasion,occasion));
     el('order_date').value=el('delivery_date').value=el('payment_date').value=context.today;el('pickup_time').value=context.time;deliveryField();el('method').value='cash';
     dialog.querySelector('[data-qt-fields]').disabled=false;addLine();payment();lock();

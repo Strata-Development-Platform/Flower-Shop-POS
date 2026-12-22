@@ -136,7 +136,7 @@ LIVE_WRITES = re.compile(
     r"delivery-log/api/(?:session|logout|routes|stops/\d+/delivered)|timeclock/api/(?:verify|punch|cancel|week)|api/(?:"
     r"fsn/(?:acknowledge|inbox/[0-9]{1,24}/decision)|"
     r"staff/(?:display|order-columns|location|register)|web-orders/request/[0-9a-f]{32}|"
-    r"orders(?:/quote|/bulk-status)?|order-drafts/[A-Za-z0-9_-]+(?:/delete)?|"
+    r"orders(?:/quote|/bulk-status|/\d+/split-quote)?|order-drafts/[A-Za-z0-9_-]+(?:/delete)?|"
     r"order/\d+/(?:edit(?:/quote)?|ticket-printed|status|note|correct|void_item|draft|design-notes|link-customer|payment-type)|"
     r"(?:quick-ticket|register)/(?:quote|checkout)|customer/\d+/(?:profile|link-profile)|"
     r"fulfillment/\d+(?:/quote|/transfer)?|collections/accounts/\d+(?:/quote)?|"

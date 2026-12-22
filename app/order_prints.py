@@ -5,14 +5,14 @@ from decimal import Decimal, InvalidOperation
 
 if __package__:
     from . import financials, order_intake, order_ticket, print_contacts, shop_branding
-    from .receipt_printing import money
+    from .receipt_printing import money, split_lines
 else:
     import financials
     import order_intake
     import order_ticket
     import print_contacts
     import shop_branding
-    from receipt_printing import money
+    from receipt_printing import money, split_lines
 
 
 STYLE = (Path(__file__).resolve().parent / "static" / "order-print.css").read_text(encoding="utf-8")
@@ -131,7 +131,9 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, confirmed_
                                  ("Due date", due_date)))
         if (confirmed_paid or paid_on is not None) and order["financial"].get("due") == 0:
             metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
-        if order.get("card_labels"):
+        if order.get("payment_method") == "split":
+            metadata += details(("Payment",f"{label} · {money(value)}") for label,value in split_lines(order))
+        elif order.get("card_labels"):
             metadata += details((("Card payment", " · ".join(order["card_labels"])),))
         body = invoice_totals(order) + text_block("Card message", order.get("card_message"))
     else:

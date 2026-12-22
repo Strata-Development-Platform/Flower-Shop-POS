@@ -28,6 +28,8 @@ def snapshot(db, eid):
         blocked = "Imported payment evidence must be corrected through Accounting review."
     elif not cod and gateway_checkout.linked_order(db, eid):
         blocked = "Gateway-linked payments cannot be reclassified. Review the processor transaction first."
+    elif order["payment_method"] == payment_types.SPLIT:
+        blocked = "Use Split Payment to collect the remaining balance."
     elif order["payment_method"] == payment_types.WRITE_OFF:
         blocked = "Shop write-offs are non-cash order classifications. Review the original audit record."
     elif order["payment_method"] == "fsn-provider":

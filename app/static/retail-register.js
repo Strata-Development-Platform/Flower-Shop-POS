@@ -44,7 +44,7 @@
     for (const id of ["clear-sale","open-catalog","wire-out","house-payment"]) $(id).disabled = disabled || (id === "house-payment" && !context?.can_collect);
     document.querySelectorAll("#receipt-lines input,#receipt-lines button").forEach(el => el.disabled = disabled || (el.dataset.discount === "true" && !context.can_discount));
     $("complete-sale").disabled = busy || completed || pendingScans > 0 || (!frozen && (!quote || !items.length || quote.delivery_pending));
-    $("complete-sale").textContent = frozen && !busy ? "Retry same sale" : busy ? "Saving sale…" : $("payment-method").value === "house_account" ? "Charge house account" : "Complete sale";
+    $("complete-sale").textContent = frozen && !busy ? "Retry same sale" : busy ? "Saving sale…" : $("payment-method").value === "house_account" ? "Charge house account" : $("payment-method").value==="split" ? "Save & split payment" : "Complete sale";
   }
   function syncContactSummary() {
     $("customer-picked").textContent = customer?.name || $("sender-name").value.trim() || "Walk-in customer";
@@ -218,7 +218,7 @@
       if(offlineChoice&&!$("card-confirmed").checked){status("Complete the card payment on the external terminal, then confirm it here.",true);return;}
       if(method==="house_account"&&!customer){status("Choose a registered customer before charging a house account.",true);return;}
       if(method==="credit_card"&&!context.clover_terminal&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
-      frozen={...draft(),...(context.clover_terminal && method==="credit_card" && !offlineChoice ? {clover_terminal:true} : {}),...(offlineChoice?{external_card_confirmed:true}:{}),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
+      frozen={...draft(),...(context.clover_terminal && method==="credit_card" && !offlineChoice ? {clover_terminal:true} : {}),...(offlineChoice?{external_card_confirmed:true}:{}),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:["house_account","split"].includes(method)?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
     const cloverSale = frozen.method==="credit_card" && !frozen.external_card_confirmed && (context.clover_terminal || frozen.clover_terminal);
     if (cloverSale) ++displaySession;
@@ -271,6 +271,14 @@
         }else result=integrated.result;
       }else result=await api("/api/register/checkout",frozen);
       showSale(result);
+      if(method==="split"){
+        try{
+          const state=await SplitPayments.order(result.entity_id,{get:api,post:api},context);
+          status(state.uncertain ? "Check the payment on the saved ticket before collecting more." :
+            state.billed ? "Remaining balance billed to house account." :
+            state.due ? "Ticket saved · "+money(state.due/100)+" still due. Open ticket to resume." : "Paid in full.");
+        }catch(error){status("Sale saved. Open the ticket to resume payment. "+error.message,true);}
+      }
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
     finally {
       busy=false;lock();
@@ -311,6 +319,7 @@
         return integrated && !context.clover_required && context.cardpointe_allow_external
           ? [option,new Option("Credit (Offline / Terminal)","credit_card_offline")] : [option];
       }));
+      $("payment-method").add(new Option("Split Payment","split"));
       $("manual-item").elements.discount.disabled=!context.can_discount;$("discount-permission").hidden=context.can_discount;
       $("delivery-fee").readOnly=false;
       $("delivery-fee").oninput=()=>{deliveryFeeOverride=true;changed();};
@@ -396,7 +405,7 @@
         frozen=context.clover_pending;
         $("payment-method").value="credit_card";
         tender();
-        status("Recover the previous Clover sale for "+money(frozen.expected_total)+". Select Retry same sale.",true);
+        status("Recover the previous Clover sale for "+money(frozen.expected_payment_total ?? frozen.expected_total)+". Select Retry same sale.",true);
       }else{
         restoreCloverDisplay();
       }

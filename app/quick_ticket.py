@@ -103,7 +103,10 @@ def prepare(pos, db, raw, *, strict=False):
     method = payment_types.tender_code(raw.get('method'))
     if (method == payment_types.HOUSE) != (payment_state == 'house'):
         raise ValueError('Choose House Account for a charge, or Cash, Credit or Check for other tickets.')
-    if method != payment_types.HOUSE:
+    if method == payment_types.SPLIT:
+        if payment_state != 'unpaid':
+            raise ValueError('Open an unpaid ticket to collect split payments.')
+    elif method != payment_types.HOUSE:
         payment_types.validate_tender(db, method)
     settings = pos.read_settings(db, location=user.location)
     contacts = {}

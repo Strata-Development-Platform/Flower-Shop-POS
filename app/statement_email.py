@@ -280,7 +280,8 @@ def prepare_order_document(pos, db, body, settings, relay, override):
             raise ValueError("Complete the order before emailing its receipt.")
         if pos.DEMO_MODE or pos.payment_receipts.is_test_order(db, eid):
             raise ValueError("Receipts cannot be emailed for test orders.")
-    original = str(customer_email.without_placeholder(order.get("receipt_email")) or "").strip()
+    payment_id = body.get("payment_id") if receipt else None
+    original = "" if payment_id is not None else str(customer_email.without_placeholder(order.get("receipt_email")) or "").strip()
     email = override or original
     try:
         email = validate_recipient_email(email)
@@ -295,7 +296,8 @@ def prepare_order_document(pos, db, body, settings, relay, override):
     if email:
         branding = pos.read_settings(db, branding=True, location=order.get("selling_location_id") or 1)
         if receipt:
-            source = pos.receipt_printing.browser_receipt(branding, order=order)
+            source = (pos.payment_receipts.individual(branding, order, payment_id) if payment_id is not None
+                      else pos.receipt_printing.browser_receipt(branding, order=order))
             reference = " ".join(str(order["increment_id"]).split())
             message, _ = customer_message(branding, relay, contact, f"receipt for order #{reference}")
             filename = f"receipt-{eid}.pdf"
@@ -309,7 +311,7 @@ def prepare_order_document(pos, db, body, settings, relay, override):
         source = print_documents.printable_html(db, source)
         print_documents.set_email_document(message, source, filename)
         messages.append((contact, message))
-    return [contact], messages, [kind, eid]
+    return [contact], messages, [kind, eid, payment_id]
 
 
 def prepare(pos, db, body, settings, relay):

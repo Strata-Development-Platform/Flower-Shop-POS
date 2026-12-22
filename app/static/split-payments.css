@@ -1,0 +1,31 @@
+dialog.split-dialog {width:min(620px,96vw);max-width:96vw;max-height:95dvh;padding:0;border:0;border-radius:16px;color:#183b32;background:white;overflow:auto;box-shadow:0 12px 60px #0b201f40}
+.split-dialog::backdrop {background:#12272488}
+.split-dialog .split-inner {padding:clamp(12px,3vw,24px);display:grid;gap:14px;font:15px/1.4 system-ui,sans-serif}
+.split-dialog [hidden] {display:none!important}
+.split-dialog header,.split-dialog footer,.split-dialog .split-actions,.split-dialog [data-methods],.split-dialog [data-history]>div {display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.split-dialog header {font-size:19px;font-weight:650;background:none;color:inherit;padding:0}
+.split-dialog .split-totals {display:grid;grid-template-columns:repeat(3,1fr);background:#eff5f2;border-radius:10px;padding:12px;gap:6px;font-size:13px}
+.split-dialog .split-totals strong {display:block;font-size:clamp(15px,3vw,22px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.split-dialog [data-due] {color:#116344}
+.split-dialog [data-history] {max-height:23vh;overflow:auto}
+.split-dialog [data-history]>div {border-bottom:1px solid #d9e4dd;padding:5px 0}
+.split-dialog [data-history] span {flex:1;overflow-wrap:anywhere}
+.split-dialog [data-history] button {padding:5px 9px;min-height:32px}
+.split-dialog form,.split-dialog fieldset {margin:0;padding:0;display:grid;gap:12px;border:none;min-width:0}
+.split-dialog button {font:inherit;font-weight:600;min-height:42px;padding:8px 12px;cursor:pointer;border:1px solid #b5cbbf;border-radius:9px}
+.split-dialog button.secondary {background:#fff;color:#214739}
+.split-dialog button.primary,.split-dialog button[aria-pressed=true] {background:#195a44;color:white;border-color:#195a44}
+.split-dialog button:disabled {opacity:.6;cursor:wait}
+.split-dialog [data-methods] button {flex:auto}
+.split-dialog .split-fields {display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end}
+.split-dialog .split-fields label {display:grid;font-weight:500;gap:4px;min-width:0}
+.split-dialog .split-fields input:not([type=checkbox]) {box-sizing:border-box;width:100%;min-width:0;background:white;border:1px solid #b5cbbf;padding:9px;border-radius:8px;font-size:16px;color:inherit}
+.split-dialog .split-fields .split-waiver {display:flex;align-items:center;min-height:42px}
+.split-dialog [data-review] {padding:12px;background:#f3f6fa;border-radius:10px;white-space:pre-line}
+.split-dialog .split-actions {justify-content:flex-end}
+.split-dialog .split-actions .primary {flex:auto}
+.split-dialog p {margin:0;overflow-wrap:anywhere}
+.split-dialog p:empty {display:none}
+.split-dialog footer {border-top:1px solid #d9e4dd;padding-top:10px}
+.split-dialog a {color:#155a41}
+@media(max-width:420px){.split-dialog .split-totals{padding:8px}.split-dialog .split-fields{font-size:13px}}

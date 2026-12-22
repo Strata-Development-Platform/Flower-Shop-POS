@@ -29,7 +29,7 @@ def previous(db, eid):
     return dict(row) if row else None
 
 
-def document(settings, reference, timestamp, method, cents, allocations, credit, fee, fee_tax):
+def document(settings, reference, timestamp, method, cents, allocations, credit, fee, fee_tax, tenders=()):
     def money(value):
         return f"${value // 100:,}.{value % 100:02d}"
 
@@ -37,6 +37,7 @@ def document(settings, reference, timestamp, method, cents, allocations, credit,
         return f'<tr><td>{escape(label)}</td><td class="amount">{money(value)}</td></tr>'
 
     rows = [line(f"Invoice #{item['increment_id']}", item["cents"]) for item in allocations]
+    rows.extend(line(item['label'], item['cents']) for item in tenders)
     if credit:
         if not allocations:
             rows.append(line("Applied to balance", cents - credit))
@@ -49,7 +50,7 @@ def document(settings, reference, timestamp, method, cents, allocations, credit,
 <style>body{{font:15px/1.5 Arial,sans-serif;color:#21392e}}main{{max-width:560px;margin:auto;padding:20px}}
 .shop-logo{{max-width:160px;max-height:90px}}.shop-name{{font-size:20px;font-weight:bold}}
 header{{border-bottom:1px solid #c4d2ca;padding-bottom:16px}}h1{{font-size:24px}}
-table{{width:100%;border-collapse:collapse}}td{{padding:6px 0}}.amount{{text-align:right}}
+@media print{{button{{display:none}}}}table{{width:100%;border-collapse:collapse}}td{{padding:6px 0}}.amount{{text-align:right}}
 tr:last-child{{font-weight:bold;font-size:18px;border-top:1px solid #c4d2ca}}</style></head>
 <body><main><header>{shop_branding.imprint(settings)}</header>
 <h1>Payment receipt</h1><p><strong>{escape(reference)}</strong><br>{escape(timestamp)}<br>{escape(method)}</p>
@@ -57,8 +58,23 @@ tr:last-child{{font-weight:bold;font-size:18px;border-top:1px solid #c4d2ca}}</s
 <p>Thank you for your payment.</p></main></body></html>"""
 
 
+def individual(settings, order, payment_id):
+    """Render only the selected receipt, without the buyer or other contributors."""
+    if order.get('payment_method') != 'split' or type(payment_id) is not int:
+        raise ValueError("Choose a split payment.")
+    payment = next((p for p in order["payments"] if p["id"] == payment_id), None)
+    if not payment or not payment.get("amount") or payment["amount"] <= 0:
+        raise ValueError("Payment unavailable.")
+    label = payment["method_label"]
+    if payment.get("check_number"):
+        label += " #" + payment["check_number"]
+    return document(settings, f"Order #{order['increment_id']} · Payment #{payment_id}",
+                    payment.get("paid_at") or order.get("created_at") or "", label,
+                    round(payment["amount"] * 100), (), 0, 0, 0)
+
+
 def queue(pos, db, *, event, location, method, cents, reference, customer_id=None, email=None,
-          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0):
+          proposal=None, paid_on=None, accounts=None, allocations=(), credit=0, fee=0, fee_tax=0, tenders=()):
     """Skip ineligible payments. A receipt error must never interrupt a sale."""
     if pos.DEMO_MODE or cents <= 0 or method == payment_types.HOUSE:
         return
@@ -95,7 +111,7 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         if card:
             method_label += " · " + card
         source = document(settings, reference, local_time.timestamp_label(now, settings["time_zone"]),
-                          method_label, cents, allocations, credit, fee, fee_tax)
+                          method_label, cents, allocations, credit, fee, fee_tax, tenders)
         print_documents.set_email_document(message, print_documents.printable_html(db, source),
                                            f"payment-receipt-{event.replace(':', '-')}.pdf")
         statement_email.enqueue_request(pos, db, key, pos.staff.CURRENT.get().id, sha256(key.encode()).hexdigest(),

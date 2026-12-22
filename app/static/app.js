@@ -663,6 +663,19 @@ async function openProposal(pid, initialPanel = "design") {
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
   bindCashTender($("#pp-method"), $("#pp-cash"), () => $("#pp-amount").value, $("#pp-amount"));
   let pendingPayment;
+  $("#pp-split").onclick = async () => {
+    const kind=$("#pp-kind")?.value || "payment";
+    const deposit=contract.deposit;
+    const applied=kind==="payment" || deposit?.apply_to_total;
+    const due=applied ? Math.round(Number(p.grand_total)*100)-Math.round(Number(p.total_paid_amount)*100)
+      : deposit.amount_cents-proposalPaymentRows.filter(r=>r.kind===kind).reduce((n,r)=>n+Math.round(r.amount*100),0);
+    if (!(due>0)) return toast("No remaining proposal balance.",false);
+    try {
+      await SplitPayments.proposal({post:jpost},pid,due,{kind,paid_on:$("#pp-date").value,
+        notes:$("#pp-notes").value,expected_credit:kind==="payment"?null:Boolean(applied)});
+      await openProposal(pid,"payments");
+    } catch(error){ toast(error.message,false); }
+  };
   paymentButton.onclick = async () => {
     const kind = $("#pp-kind")?.value || "payment";
     const body = {amount: $("#pp-amount").value, method: $("#pp-method").value,
@@ -803,7 +816,8 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
       <label>Payment date <input id="pp-date" type="date"></label><label>Payment type <select id="pp-method">${paymentOptions(types)}</select></label>${checkNumberField("pp-check-number")}
       <label>Amount ($) <input id="pp-amount" type="number" step="0.01" placeholder="Amount *"></label>
       ${cashTenderFields("pp-cash")}
-      <label>Notes <input id="pp-notes" placeholder="Optional notes"></label><button id="p-pay-add">Record payment</button></div>
+      <label>Notes <input id="pp-notes" placeholder="Optional notes"></label><button id="p-pay-add">Record payment</button>
+      <button type="button" class="secondary" id="pp-split">Split Payment</button></div>
     ${types.credit_mode === "offline" ? '<p class="sub">Run Credit payments on your terminal before recording them.</p>' : ""}
     ${openingPaid > 0 ? `<p class="sub">Previously recorded payments ${money(openingPaid / 100)}</p>` : ""}
     ${openingPaid < 0 ? '<p class="finance-note">Payment entries exceed the stored proposal payment total.</p>' : ""}
@@ -1925,8 +1939,11 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${!o.removed && !o.removal_pending ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
     ${permissions("sell") && !cancelled && !o.removed && !o.removal_pending ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
-      ${["cod","write_off"].includes(o.payment_method)?"":'<button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>'}
-      ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
+      ${permissions("sell") && !cancelled && o.source==="clone" && !financial?.house &&
+          (o.payment_method==="split" || (financial?.due>0 && ["cash","check","credit_card","cod",null].includes(o.payment_method)))
+        ? '<button type="button" id="order-split">'+(financial?.due>0?'Split Payment':'Payment receipts')+'</button>' : ""}
+      ${["cod","write_off","split"].includes(o.payment_method)?"":'<button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>'}
+      ${o.source === "clone" && o.payment_method !== "split" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
         '<button id="record-ticket-payment" type="button">Record payment / Mark paid</button>' : ""}
       ${financial?.house && financial?.due > 0 && o.billing_account_key && permissions("collect") ?
         '<button id="collect-ticket-payment" type="button">Apply account payment</button>' : ""}
@@ -1988,6 +2005,10 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const button of $$(".void, #btn-credit-memo, #btn-validate, #btn-draft, [data-card-field]")) button.hidden = true;
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
+  if ($("#order-split")) $("#order-split").onclick = async () => {
+    try { await SplitPayments.order(eid,{get:jget,post:jpost}); await openOrder(eid,goBack); }
+    catch (error) { toast(error.message,false); }
+  };
   if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
   if ($("#record-ticket-payment")) $("#record-ticket-payment").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack), true);
   if ($("#collect-ticket-payment")) $("#collect-ticket-payment").onclick = () => openAccountCollection(o.billing_account_key,
@@ -2779,7 +2800,7 @@ async function renderNewOrder() {
         <h3>Payment</h3>
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
-        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
+        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}<option value="split">Split Payment</option>${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
         <div id="p-waive-fee-field">
           <label><input id="p-waive-fee" type="checkbox" autocomplete="off" aria-describedby="p-waive-fee-help" disabled> Do not charge credit card fee</label>
@@ -2971,13 +2992,14 @@ async function renderNewOrder() {
   $("#p-method").addEventListener("change", () => {
     $("#p-waive-fee").checked = false;
     const charge = chargingHouseAccount();
+    const split=$("#p-method").value==="split";
     const cod=$("#p-method").value==="cod";
     const writeOff=$("#p-method").value==="write_off";
     $("#write-off-fields").hidden=!writeOff;
-    $("#p-amount-field").hidden = charge||cod||writeOff;
-    $("#use-full-balance").hidden = charge||cod||writeOff;
+    $("#p-amount-field").hidden = charge||cod||writeOff||split;
+    $("#use-full-balance").hidden = charge||cod||writeOff||split;
     $("#cod-payment-help").hidden=!cod;
-    if(cod||writeOff)$("#p-amount").value="";
+    if(cod||writeOff||split)$("#p-amount").value="";
     $("#house-charge-help").hidden = !charge;
     const method = $("#p-method").value;
     const integrated = method === "credit_card" && types.order_card_mode;
@@ -2990,11 +3012,11 @@ async function renderNewOrder() {
     $("#p-amount").required = required;
     $("#p-amount").min = required ? "0.01" : "0";
     $("#p-amount").placeholder = required ? "Enter or confirm total" : "0.00";
-    $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
+    $("#save-order").textContent = split ? "Save & split payment" : charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
-    $("#save-email-receipt").hidden=cod||writeOff;
-    if(printReceipt)printReceipt.hidden=cod||writeOff;
+    $("#save-email-receipt").hidden=cod||writeOff||split;
+    if(printReceipt)printReceipt.hidden=cod||writeOff||split;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = (card ? "Credit payment before fee" : "Payment amount")
       + (required ? " (required)" : "");
@@ -3855,7 +3877,7 @@ function orderPriceInputs() {
     ...(method === "credit_card" && $("#p-waive-fee")?.checked ? {waive_credit_card_fee:true} : {}),
     ...(method === "write_off" ? {write_off_category: $("#write-off-category").value,write_off_reason: $("#write-off-reason").value.trim()} : {}),
     check_number: method === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && !["cod","write_off"].includes(method) && amount ? {method, amount} : null,
+    payment: !charge && !["cod","write_off","split"].includes(method) && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
@@ -3937,7 +3959,7 @@ function showCounterTotal(total, label = "Total") {
 }
 
 function requiresPaymentAmount(method) {
-  return Boolean(method) && !["house_account", "cod", "write_off"].includes(method);
+  return Boolean(method) && !["house_account", "cod", "write_off", "split"].includes(method);
 }
 
 function orderCardMode(picker) {
@@ -4260,6 +4282,10 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     stopIntakeDraft();
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
+    if (body.payment_method === "split") {
+      try { await SplitPayments.order(r.entity_id,{get:jget,post:jpost}); }
+      catch (error) { toast("Order saved. Open Split Payment on the ticket. "+error.message,false); }
+    }
     if (printReceipt) {
       status.textContent = "Order saved. Sending receipt…";
       try {
