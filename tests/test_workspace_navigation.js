@@ -2338,6 +2338,7 @@ test("order result checkboxes are independent of optional columns and escape ref
 
 function bulkOrdersFixture() {
   const {context} = loadApp();
+  context.activeStaff={staff_id:4,location:1};
   const rows = Array.from({length:125}, (_, index) => ({entity_id:index+1,increment_id:'B-'+(index+1),
     detail_status:'Order Received',status_revision:String(index).padStart(64,'0')}));
   const node = () => ({value:'',isConnected:true,disabled:false,hidden:false,dataset:{},classList:{toggle(){}},
@@ -2389,6 +2390,68 @@ function bulkOrdersFixture() {
   return{context,get,fields,rows,header,checks:()=>checks,pagers:()=>pagers,posts,setAll:fn=>{getAll=fn;}};
 }
 const bulkTick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test("Orders defers filter choices and previews Back only until fresh rows arrive",async()=>{
+  const f=bulkOrdersFixture(), c=f.context;
+  c.window={scrollY:0,scrollTo(){}};
+  c.innerHeight=900;
+  const heading=f.get('#order-results-title');
+  heading.getBoundingClientRect=()=>({top:20,bottom:40});
+  let filters=0,back,resolve;
+  const read=c.jget;
+  c.jget=async url=>{if(url==='/api/filters')filters++;return read(url);};
+  c.openOrder=async (eid,goBack)=>{back=goBack;};
+  await c.renderOrders();
+  assert.equal(filters,0);
+  const panel=f.get('#order-search-panel');
+  panel.open=true;
+  panel.ontoggle();
+  panel.ontoggle();
+  assert.equal(filters,1);
+  panel.open=false;
+  panel.ontoggle();
+  await f.get('#order-result-table').querySelectorAll('tr[data-eid]')[0].onclick();
+  c.jget=()=>new Promise(done=>{resolve=done;});
+  const pending=back();
+  assert.match(f.get('#order-result-table').innerHTML,/B-1/);
+  assert.match(f.get('#order-result-count').textContent,/Refreshing/);
+  assert.equal(f.header.disabled,true);
+  resolve({rows:[{...f.rows[0],increment_id:"UPDATED"}],total:1,page:1,pageSize:50});
+  await pending;
+  assert.match(f.get('#order-result-table').innerHTML,/UPDATED/);
+  assert.equal(f.header.disabled,false);
+  vm.runInContext('orderWriteVersion++',c);
+  const afterWrite=back();
+  assert.equal(f.get('#order-result-table').innerHTML,'');
+  resolve({rows:[],total:0,page:1,pageSize:50});
+  await afterWrite;
+});
+
+test("Print options ignore detached tickets and preserve receipt warnings",async()=>{
+  const {context:c}=loadApp(), notice={};
+  c.terminalPrint.hasReceipt=()=>false;
+  const panel={isConnected:true,innerHTML:'',querySelectorAll:()=>[]};
+  c.jget=async()=>({invoice:true,receipt_status:"uncertain"});
+  const old=c.loadOrderPrints({},123,null,null,true,panel,notice);
+  panel.isConnected=false;
+  await old;
+  assert.equal(panel.innerHTML,"");
+  panel.isConnected=true;
+  await c.loadOrderPrints({},456,null,null,true,panel,notice);
+  assert.match(panel.innerHTML,/456\/invoice/);
+  assert.match(notice.textContent,/unconfirmed/);
+});
+
+test("Only transient session errors get one startup retry",async()=>{
+  const c=vm.createContext({setTimeout:fn=>fn()});
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/staff.js"),"utf8"),c);
+  for(const [status,expected] of [[500,2],[503,2],[401,1],[403,1],[409,1]]){
+    let calls=0;
+    c.jget=async()=>{calls++;throw Object.assign(Error("failed"),{status});};
+    await assert.rejects(c.readStaffSession(),/failed/);
+    assert.equal(calls,expected);
+  }
+});
 
 test('Orders page preserves selection through pagination, selects all matches and submits only selected IDs',async()=>{
   const f=bulkOrdersFixture();await f.context.renderOrders();

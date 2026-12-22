@@ -24,7 +24,7 @@ REFUND_CLASSIFICATIONS = {"account_adjustment", "payment_reversal", "money_retur
 
 class Issues:
     def __init__(self, db, ledger, *, entity_id=None):
-        self.accounts = customer_accounts.Accounts(db, ledger)
+        self.accounts = customer_accounts.Accounts(db, ledger, lookup_only=entity_id is not None)
         self.history = defaultdict(dict)
         for row in db.execute("""SELECT id,at,actor,row_id,field,new FROM audit_log
                 WHERE tbl='reconciliation' AND (? IS NULL OR row_id=?) ORDER BY id""",

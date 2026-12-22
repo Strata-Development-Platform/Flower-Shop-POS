@@ -125,7 +125,7 @@ def add_order_account_links(db, rows):
             row["customer_account_key"] = account_key(cid) if cid in names else None
             row["customer_account_name"] = names.get(cid)
         return
-    accounts = Accounts(db, order_rows=orders)
+    accounts = Accounts(db, order_rows=orders, lookup_only=True)
     for row in rows:
         key = accounts.order_accounts.get(row["entity_id"])
         row["customer_account_key"] = key
@@ -162,11 +162,32 @@ def link_order(db, entity_id, customer_id):
     return primary, previous["customer_id"] if previous else None
 
 
+def matching_profiles(db, orders, aliases):
+    """Only materialize buyers that can contribute to these orders' account keys."""
+    ids = {row["customer_id"] for row in orders}
+    ids.update(order_links(db).values())
+    ids.update(aliases)
+    ids.update(aliases.values())
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='customer_contact_versions'").fetchone():
+        ids.update(row[0] for row in db.execute("SELECT DISTINCT customer_id FROM customer_contact_versions"))
+    # Match the same Unicode case folding as buyer_email, including shared addresses.
+    emails = {financials.buyer_email(row["guest_email_key"]) or financials.buyer_email(row["customer_email"])
+              for row in orders}
+    emails.discard(None)
+    if emails:
+        ids.update(cid for cid, email in db.execute("SELECT customer_id,email FROM customers")
+                   if str(email or "").strip().casefold() in emails)
+    return db.execute("SELECT * FROM customers WHERE customer_id IN (SELECT value FROM json_each(?))",
+                      (json.dumps(list(ids)),))
+
+
 class Accounts:
-    def __init__(self, db, ledger=None, *, order_rows=None):
+    def __init__(self, db, ledger=None, *, order_rows=None, lookup_only=False):
         self.db = db
         self.aliases = links(db)
-        profiles = {row["customer_id"]: dict(row) for row in db.execute("SELECT * FROM customers")}
+        customers = (matching_profiles(db, ledger.raw_orders if ledger is not None else order_rows, self.aliases)
+                     if lookup_only else db.execute("SELECT * FROM customers"))
+        profiles = {row["customer_id"]: dict(row) for row in customers}
         self.profiles = {}
         self.members = defaultdict(list)
         self.orders = defaultdict(list)

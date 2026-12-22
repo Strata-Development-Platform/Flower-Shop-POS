@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 import unittest
+from unittest.mock import patch
 
 import test_locations
 from app import staff
@@ -14,6 +15,44 @@ class OrderColumnsTest(unittest.TestCase):
         self.addCleanup(self.pos.doCleanups)
         self.main, self.owner = self.pos.main, self.pos.owner
         self.route = "/api/staff/order-columns"
+
+    def test_page_counts_and_filters_reset_on_committed_writes(self):
+        m = self.main
+        with patch.object(m, "read_order_filters", wraps=m.read_order_filters) as scan:
+            self.pos.get(self.owner, "/api/filters")
+            self.pos.get(self.owner, "/api/filters")
+            self.assertEqual(scan.call_count, 1)
+            self.assertEqual(self.pos.get(self.owner, "/api/orders")["total"], 1)
+            self.pos.get(self.owner, "/api/orders?page=2&sort=recipient")
+            self.assertEqual(len(m.ORDER_PAGES.cache), 1)
+            self.pos.get(self.owner, "/api/orders?q=private-search")
+            self.assertNotIn("private-search", repr(m.ORDER_PAGES.cache))
+            with closing(m.get_rw()) as db, db:
+                db.execute("""INSERT INTO orders(entity_id,increment_id,employee,fsn_number,channel_suffix)
+                              VALUES(2,'900001-FSN-Web','New employee','900001','FSN-Web')""")
+            self.assertEqual(self.pos.get(self.owner, "/api/orders")["total"], 2)
+            self.assertIn("New employee", self.pos.get(self.owner, "/api/filters")["employees"])
+            self.assertEqual(scan.call_count, 2)
+            with closing(m.get_rw()) as db, db:
+                db.execute("""INSERT INTO fsn_orders(environment,order_id,state,received_at,details)
+                              VALUES('production','900001','rejected','2026-01-01','{}')""")
+            for url in ("/api/orders", "/api/orders/status-selection"):
+                self.assertEqual(self.pos.get(self.owner, url)["total"], 1)
+
+    def test_counts_are_location_scoped_and_diagnostics_exclude_parameters(self):
+        cashier, _, _ = self.pos.add_staff("west-counter", [(self.pos.branch, "sales")])
+        self.assertEqual(self.pos.get(self.owner, "/api/orders")["total"], 1)
+        self.assertEqual(self.pos.get(cashier, "/api/orders")["total"], 0)
+        for route in ("staff/session", "filters", "orders?q=secret", "order/1", "order/1/prints"):
+            response = self.owner.get("/api/" + route)
+            self.assertEqual(response.status_code, 200)
+            self.assertRegex(response.headers["server-timing"], r"^app;dur=[\d.]+, staff;dur=[\d.]+$")
+        with patch.object(self.main, "current_staff", side_effect=RuntimeError("private error")):
+            with self.assertLogs(self.main.LOGGER, "ERROR") as captured:
+                with self.assertRaises(RuntimeError):
+                    self.owner.get("/api/staff/session?query=private")
+        self.assertIn("route=session", captured.output[0])
+        self.assertNotIn("private", captured.output[0])
 
     def test_defaults_include_recipient_and_hide_employee_and_designer(self):
         value = self.pos.get(self.owner, self.route)

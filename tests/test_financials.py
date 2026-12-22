@@ -37,6 +37,46 @@ class FinanceTest(unittest.TestCase):
             "Order #": order_id, "Order Date": "11/11/2026", "Grand Total": amount, "Tax": tax,
         }),))
 
+    def test_ticket_lookup_matches_full_ledger_for_duplicate_and_ambiguous_tax_references(self):
+        for eid, ref in enumerate(("900001-FSN-Web", "900001-HA", "900002", "900002 (copy)",
+                                   "900003-HA", "900004", "A-5", "900005"), 1):
+            self.order(eid, increment_id=ref)
+        for ref in ("900001", "900001-ha", "900002", "900003", "A-5", 900005):
+            self.export(ref, "100", "6.25")
+        self.db.execute("INSERT INTO report_sales_tax(data) VALUES(?)",
+                        (r'{"Order #":"\u003900004","Tax":"6.25","Grand Total":"100"}',))
+        directory = receivables.CustomerDirectory()
+        full = financials.OrderReferenceIndex.from_database(self.db)
+        full.tax_rows = full.read_tax(self.db)
+        for eid, ref in self.db.execute("SELECT entity_id,increment_id FROM orders ORDER BY entity_id"):
+            scoped = directory.ticket_references(self.db, ref)
+            expected = financials.OrderLedger(self.db, entity_id=eid, reference_index=full)
+            actual = financials.OrderLedger(self.db, entity_id=eid, reference_index=scoped)
+            self.assertEqual(actual.entries, expected.entries)
+            key = financials.order_reference(ref)
+            self.assertEqual(scoped.tax_rows.get(key), full.tax_rows.get(key))
+            if eid == 1:
+                self.assertEqual(set(scoped.by_id), {1, 2})
+
+    def test_page_buyer_lookup_matches_shared_merged_and_previous_contacts(self):
+        self.db.execute("INSERT INTO customers(customer_id,name,email) VALUES(4,'Another','other@example.test')")
+        self.db.execute("CREATE TABLE customer_contact_versions(id INTEGER PRIMARY KEY, customer_id,profile)")
+        self.db.execute("INSERT INTO customer_contact_versions VALUES(1,1,?)",
+                        (json.dumps({"email": "previous@example.test"}),))
+        for eid, email in enumerate((" OTHER@example.test ", "previous@example.test", "duplicate@example.test",
+                                     "stranger@example.test", None), 1):
+            self.order(eid, customer_id=None, customer_email=email)
+        customer_accounts.merge(self.db, 1, 3)
+        customer_accounts.link_order(self.db, 5, 1)
+        ledger = financials.OrderLedger(self.db)
+        full = customer_accounts.Accounts(self.db, ledger)
+        page = customer_accounts.Accounts(self.db, ledger, lookup_only=True)
+        self.assertEqual(page.order_accounts, full.order_accounts)
+        self.assertTrue(page.profiles[page.order_accounts[1]]["ambiguous_email"])
+        self.assertEqual(page.order_accounts[2], "customer:1")
+        self.assertEqual(page.order_accounts[3], "customer:1")
+        self.assertEqual(page.order_accounts[5], "customer:1")
+
     def test_commonly_ordered_items_use_distinct_orders_and_linked_customer_history(self):
         self.order(1)
         self.order(2, customer_id=3, created_at="2026-11-12 14:00:00")

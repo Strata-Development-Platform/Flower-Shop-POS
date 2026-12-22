@@ -21,6 +21,7 @@ const state = { tab: "today", sort: "order", dir: "DESC", page: 1, pageSize: 50,
 const SORT_LABELS = [["order","Order"],["customer","Customer"],["recipient","Recipient"],["status","Status"],["delivery","Fulfillment date"],
   ["created","Order date"],["type","Order type"],["total","Total"],["employee","Taken by"],["designer","Designer"]];
 let orderDetailRequest = 0;
+let orderWriteVersion = 0;
 const STATUSES = ["Order Received","In Progress","Ready for Delivery","Out for Delivery","Taken/Delivered","Cancelled"];
 
 /* ---------- helpers ---------- */
@@ -36,6 +37,7 @@ async function jget(url, signal) {
   return data;
 }
 async function jpost(url, body, method = "POST", signal) {
+  orderWriteVersion++;
   const r = await fetch(url, {method, headers: {"Content-Type": "application/json", ...staffLocationHeaders()},
                               body: JSON.stringify(body), signal});
   if (r.redirected) throw new Error("Sign in again to continue.");
@@ -1193,7 +1195,10 @@ async function renderOrders(returnTo) {
     </section>`;
   const form = $("#order-filters"), fields = form.elements, feedback = $("#order-filter-feedback");
   const searchPanel = $("#order-search-panel");
-  searchPanel.ontoggle = () => { orderFiltersOpen = searchPanel.open; };
+  searchPanel.ontoggle = () => {
+    orderFiltersOpen = searchPanel.open;
+    if (searchPanel.open) loadOptions();
+  };
   const heading = $("#order-results-title"), count = $("#order-result-count"), results = $("#order-result-table");
   const activeFilters = $("#order-active-filters"), clear = $("#order-clear-filters");
   const sort = $("#order-sort"), direction = $("#order-direction");
@@ -1310,21 +1315,27 @@ async function renderOrders(returnTo) {
   }
   form.oninput = updateClearButton;
 
-  const options = jget("/api/filters").then(data => {
-    if (!form.isConnected) return;
-    for (const field of form.querySelectorAll("[data-filter-options]")) {
-      const value = field.value, [, placeholder, key] = ORDER_FILTERS[field.name];
-      const choices = new Set((data[key] || []).filter(Boolean));
-      if (value) choices.add(value);
-      field.replaceChildren(new Option(placeholder, ""), ...[...choices].map(label => new Option(label, label)));
-      field.value = value;
-    }
-  }).catch(error => {
-    if (!form.isConnected) return;
-    searchPanel.open = true;
-    feedback.textContent = error.message;
-    feedback.hidden = false;
-  });
+  let options;
+  function loadOptions() {
+    if (options) return options;
+    options = jget("/api/filters").then(data => {
+      if (!form.isConnected) return;
+      feedback.hidden = true;
+      for (const field of form.querySelectorAll("[data-filter-options]")) {
+        const value = field.value, [, placeholder, key] = ORDER_FILTERS[field.name];
+        const choices = new Set((data[key] || []).filter(Boolean));
+        if (value) choices.add(value);
+        field.replaceChildren(new Option(placeholder, ""), ...[...choices].map(label => new Option(label, label)));
+        field.value = value;
+      }
+    }).catch(error => {
+      if (!form.isConnected) return;
+      options = null;
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    });
+    return options;
+  }
 
   async function loadOrders(restore) {
     const current = ++request;
@@ -1367,8 +1378,35 @@ async function renderOrders(returnTo) {
     results.replaceChildren();
     try {
       const query = filterParams();
+      // Paint the page held by this ticket's Back callback, then refresh it.
+      // Never carry a preview through a local write or into another session.
+      const preview = restore?.snapshot;
+      const reuse = preview && preview.query === String(query) && preview.staff === activeStaff &&
+        preview.version === orderWriteVersion && Date.now() - preview.time < 60000;
+      if (reuse) {
+        paint(preview.data, restore, preview.time);
+        count.textContent += " · Refreshing…";
+        updateSelectionControls();
+      }
       const r = await jget("/api/orders?" + query);
       if (!results.isConnected || current !== request) return;
+      if (reuse && JSON.stringify(r) === JSON.stringify(preview.data)) {
+        count.textContent = count.textContent.replace(" · Refreshing…", "");
+        return;
+      }
+      return paint(r, restore, Date.now());
+    } catch (error) {
+      if (!results.isConnected || current !== request) return;
+      matchingTotal = 0;
+      pageRows = [];
+      count.textContent = "Orders could not load.";
+      results.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
+      results.querySelector("button").onclick = () => loadOrders();
+    } finally {
+      if (results.isConnected && current === request) { loadingOrders = false; updateSelectionControls(); }
+    }
+
+    function paint(r, restore, time) {
       pageRows = r.rows;
       matchingTotal = r.total;
       showColumnSettings(r.column_preferences);
@@ -1411,11 +1449,12 @@ async function renderOrders(returnTo) {
         loadOrders({page: true});
       };
       const table = results.querySelector(".order-table-scroll");
+      const snapshot = {data: r, query: String(filterParams()), staff: activeStaff, version: orderWriteVersion, time};
       let opening = false;
       for (const row of results.querySelectorAll("tr[data-eid]")) row.onclick = async () => {
         if (opening) return;
         opening = true;
-        const position = {id: row.dataset.eid, top: window.scrollY, left: table.scrollLeft};
+        const position = {id: row.dataset.eid, top: window.scrollY, left: table.scrollLeft, snapshot};
         const choices = {page: state.page, sort: state.sort, dir: state.dir, q: state.q, filters: {...state.filters}};
         try {
           await openOrder(position.id, () => {
@@ -1446,17 +1485,11 @@ async function renderOrders(returnTo) {
       } else if (restore?.page) {
         (results.querySelector("[data-open-order]") || heading).focus();
       }
-    } catch (error) {
-      if (!results.isConnected || current !== request) return;
-      count.textContent = "Orders could not load.";
-      results.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
-      results.querySelector("button").onclick = () => loadOrders(restore);
-    } finally {
-      if (results.isConnected && current === request) { loadingOrders = false; updateSelectionControls(); }
     }
   }
 
-  await Promise.all([options, loadOrders(returnTo)]);
+  if (searchPanel.open) loadOptions();
+  await loadOrders(returnTo);
 }
 
 function wireOrderStatus(row) {
@@ -1802,11 +1835,54 @@ function renderInternalCards(panel, rows) {
   }).join("");
 }
 
+// Printing preferences and archived documents can arrive after the ticket.
+// Bind the response to its original panel, even during a receipt retry.
+async function loadOrderPrints(o, eid, goBack, receiptFeedback, canPrintReceipt, panel, notice) {
+  panel.textContent = "Checking receipts and original documents…";
+  let pi;
+  try {
+    pi = await jget(`/api/order/${eid}/prints`);
+  } catch {
+    if (!panel.isConnected) return;
+    panel.innerHTML = 'Print options unavailable. <button class="secondary" type="button">Retry</button>';
+    panel.querySelector("button").onclick = () =>
+      loadOrderPrints(o, eid, goBack, receiptFeedback, canPrintReceipt, panel, notice);
+    return;
+  }
+  if (!panel.isConnected) return;
+  const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
+    .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
+    .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}?format=original">${label}</a>`).join(" ");
+  const receiptBtns = canPrintReceipt && (pi.receipt_enabled || terminalPrint.hasReceipt()) ? `
+    ${pi.receipt_status === "pending" ? '<button data-receipt-kind="checkout">Send initial receipt</button>' : ""}
+    <button data-receipt-kind="copy">${terminalPrint.hasReceipt() ? "Print receipt copy" : "Print thermal receipt copy"}</button>` : "";
+  const receiptStatus = receiptFeedback?.text || (["sending", "uncertain"].includes(pi.receipt_status)
+    ? "Initial receipt status is unconfirmed. Check the printer before printing a copy." : "");
+  panel.innerHTML = receiptBtns + originalPrints;
+  panel.hidden = !panel.innerHTML;
+  notice.textContent = receiptStatus;
+  notice.hidden = !receiptStatus;
+  const receiptControls = [...panel.querySelectorAll("[data-receipt-kind]")];
+  for (const button of receiptControls) {
+    button.onclick = async () => {
+      receiptControls.forEach(control => control.disabled = true);
+      let feedback;
+      try {
+        feedback = {text: await sendReceipt(`/api/order/${eid}/receipt`, button.dataset.receiptKind), ok: true};
+      } catch (err) {
+        feedback = {text: err.message, ok: false};
+      } finally {
+        receiptControls.forEach(control => control.disabled = false);
+      }
+      if (button.isConnected) await openOrder(eid, goBack, feedback);
+    };
+  }
+}
+
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false, emailReceipt = false} = {}) {
   if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
-  const [o, pi] = await Promise.all([
-    jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
+  const o = await jget("/api/order/" + eid);
   if (request !== orderDetailRequest || tab !== state.tab || page !== document.body.dataset.page) return;
   const entering = document.body.dataset.page !== "order-detail";
   setWorkspace(tab, "order-detail");
@@ -1848,18 +1924,10 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const printBtns = (cancelled ? [] : o.payment_method==="write_off" ? [["workorder","Print work order"]] : [["invoice", "Print invoice"], ["workorder", "Print work order"]])
     .map(([view, label]) =>
       `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/${view}">${label}</a>`).join(" ");
-  const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
-    .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
-    .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}?format=original">${label}</a>`).join(" ");
   const canPrintReceipt = financial?.included && ["Invoice", "Credit", "Account payment"].includes(financial.kind);
   const canEmailReceipt = canPrintReceipt && !cancelled && !o.is_draft && !o.removal_pending && permissions("sell");
   const browserReceipt = canPrintReceipt
     ? `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
-  const receiptBtns = canPrintReceipt && (pi.receipt_enabled || terminalPrint.hasReceipt()) ? `
-    ${pi.receipt_status === "pending" ? '<button data-receipt-kind="checkout">Send initial receipt</button>' : ""}
-    <button data-receipt-kind="copy">${terminalPrint.hasReceipt() ? "Print receipt copy" : "Print thermal receipt copy"}</button>` : "";
-  const receiptStatus = receiptFeedback?.text || (["sending", "uncertain"].includes(pi.receipt_status)
-    ? "Initial receipt status is unconfirmed. Check the printer before printing a copy." : "");
   const statusOpts = STATUSES.map(s =>
     `<option ${s === o.detail_status ? "selected" : ""}>${s}</option>`).join("");
   const orderTitle = o.increment_id ? `Order ${esc(o.increment_id)}` : "Order";
@@ -1893,7 +1961,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
             <div class="order-menu-panel">
               <div id="order-ticket-printer-options" hidden></div>
               <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
-              ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
+              ${printBtns} ${browserReceipt}
+              <div id="order-print-options" role="status"></div>
               ${!cancelled && !o.removed && o.payment_method!=="write_off" ? '<button id="invoice-email" type="button" class="secondary">Email invoice</button>' : ""}
             </div>
           </details>
@@ -1909,7 +1978,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         </div>
       </div>
       <p class="order-print-feedback sub" id="order-print-feedback" role="status"></p>
-      ${receiptStatus ? `<p class="${receiptFeedback?.ok ? "sub" : "err"}" role="status">${esc(receiptStatus)}</p>` : ""}
+      <p id="order-receipt-status" class="${receiptFeedback?.ok ? "sub" : "err"}" role="status"
+        ${receiptFeedback?.text ? "" : "hidden"}>${esc(receiptFeedback?.text)}</p>
       ${o.removed ? (o.removal_receipt ? removalReceiptMarkup(o.removal_receipt) : '<p><strong>Removed after refund · retained in Accounting</strong></p>') : ""}
       ${o.removal_pending ? '<p class="notice"><strong>Removal pending.</strong> Resume removal from More actions. Completed refunds are saved; payment and order changes are locked until this is completed or canceled.</p>' : ''}
     </div>
@@ -2019,6 +2089,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         <button type="button" id="invoice-email-close" class="secondary">Cancel</button></div>
     </dialog>`;
   $("#back").onclick = goBack;
+  loadOrderPrints(o, eid, goBack, receiptFeedback, canPrintReceipt && !o.removed,
+    $("#order-print-options"), $("#order-receipt-status"));
   for (const menu of $$(".order-action-menu")) {
     menu.addEventListener("keydown", event => {
       if (event.key !== "Escape" || !menu.open) return;
@@ -2085,21 +2157,6 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     } catch (err) { toast(err.message, false); }
     finally { button.disabled = false; }
   });
-  const receiptControls = [...$$("[data-receipt-kind]")];
-  for (const button of receiptControls) {
-    button.onclick = async () => {
-      receiptControls.forEach(control => control.disabled = true);
-      let feedback;
-      try {
-        feedback = {text: await sendReceipt(`/api/order/${eid}/receipt`, button.dataset.receiptKind), ok: true};
-      } catch (err) {
-        feedback = {text: err.message, ok: false};
-      } finally {
-        receiptControls.forEach(control => control.disabled = false);
-      }
-      if (button.isConnected) await openOrder(eid, goBack, feedback);
-    };
-  }
   if (o.can_link_customer) bindAccountLookup($("#order-customer-search"), $("#order-customer-results"), async profile => {
     if (!confirm(`Link order ${o.increment_id} to ${profile.name} (#${profile.customer_id})?`)) return;
     try {

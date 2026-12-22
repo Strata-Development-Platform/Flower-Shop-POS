@@ -307,6 +307,24 @@ class OrderReferenceIndex:
     def from_database(cls, db):
         return cls(db.execute("SELECT entity_id,increment_id FROM orders"))
 
+    @staticmethod
+    def ticket_number(increment_id):
+        number = order_reference(increment_id).split("-", 1)[0]
+        return number if number.isascii() and number.isdecimal() and len(number) >= 5 else None
+
+    @classmethod
+    def for_ticket(cls, db, number):
+        """Narrow numeric tickets to a superset of the matching channel family.
+
+        Keep all channels for ambiguous bare tax references and all copies for
+        duplicate detection. The usual normalization still decides every match.
+        """
+        index = cls(db.execute(
+            "SELECT entity_id,increment_id FROM orders WHERE instr(increment_id, ?) > 0 "
+            "OR typeof(increment_id)='blob'", (number,)))
+        index.tax_rows = index.read_tax(db, number=number)
+        return index
+
     def export_reference(self, row):
         ref = order_reference(row.get("Order #"))
         if ref.isdecimal():
@@ -318,10 +336,15 @@ class OrderReferenceIndex:
                 return next(iter(channels))
         return ref
 
-    def read_tax(self, db, references=None):
+    def read_tax(self, db, references=None, *, number=None):
         references = self.by_reference if references is None else references
         rows = defaultdict(list)
-        for (data,) in db.execute("SELECT data FROM report_sales_tax"):
+        # ASCII digits survive JSON encoding except for Unicode escapes. Include
+        # escaped and binary imports for normal decoding even without a literal hit.
+        records = (db.execute("SELECT data FROM report_sales_tax") if number is None else
+                   db.execute("SELECT data FROM report_sales_tax WHERE instr(data, ?) > 0 "
+                              "OR instr(data, ?) > 0 OR typeof(data)='blob'", (number, r"\u")))
+        for (data,) in records:
             row = json_object(data)
             ref = self.export_reference(row)
             if ref and ref in references:

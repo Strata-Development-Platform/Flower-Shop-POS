@@ -22,7 +22,7 @@ import sqlite3
 import time
 from collections import Counter
 from calendar import monthrange
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -214,6 +214,16 @@ GALLERY_MAX_FILES = 20
 # Allow a full batch of maximum-sized images plus multipart headers and boundaries.
 GALLERY_UPLOAD_LIMIT = GALLERY_MAX_FILES * proposal_images.MAX_IMAGE_BYTES + 1024 * 1024
 CUSTOMER_CONTACTS = receivables.CustomerDirectory()
+# Give filters and pagination independent read locks so a cold filter scan never
+# queues a ticket or a list behind it.
+ORDER_FILTERS = receivables.SnapshotReader()
+ORDER_PAGES = receivables.SnapshotReader()
+
+
+def close_order_readers():
+    ORDER_FILTERS.close()
+    ORDER_PAGES.close()
+    CUSTOMER_DIRECTORY.close()
 
 
 def get_db():
@@ -470,7 +480,7 @@ async def app_lifespan(_app):
         finally:
             arrivals.cancel()
             await asyncio.gather(arrivals, return_exceptions=True)
-            await run_in_threadpool(CUSTOMER_DIRECTORY.close)
+            await run_in_threadpool(close_order_readers)
             await run_in_threadpool(CUSTOMER_CONTACTS.close)
         return
     async def printer_cleanup():
@@ -525,7 +535,7 @@ async def app_lifespan(_app):
             await installments
         with suppress(asyncio.CancelledError):
             await review_worker
-        await run_in_threadpool(CUSTOMER_DIRECTORY.close)
+        await run_in_threadpool(close_order_readers)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
 
@@ -612,7 +622,9 @@ async def staff_context(request: Request, call_next):
         with _migration_lock:
             initialize_locations(DB)
         return None if standalone else current_staff(request.cookies.get(COOKIE))
+    started = time.perf_counter()
     user = await run_in_threadpool(prepare)
+    request.state.staff_ms = (time.perf_counter() - started) * 1000
     token = staff.CURRENT.set(user)
     try:
         if user and user.must_change_password and request.url.path not in {PASSWORD_CHANGE_PATH, "/login", "/logout"}:
@@ -963,6 +975,10 @@ async def api_orders(request: Request):
 
 
 def order_list_query(con, p):
+    # Both the page and bulk selection run in a single read transaction. Skip
+    # expensive normalization of every archive reference if nothing was rejected.
+    rejected = fsn_orders.rejected_order() if con.execute(
+        "SELECT 1 FROM fsn_orders WHERE state='rejected' LIMIT 1").fetchone() else "0"
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, "
            f"{order_intake.EFFECTIVE_TYPE_SQL} AS order_type, employee, designer, "
@@ -973,7 +989,7 @@ def order_list_query(con, p):
            "orders.detail_status AS stored_detail_status, "
            "coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id "
            f"FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals) "
-           f"AND NOT {fsn_orders.rejected_order()} AND coalesce(order_type,'') <> 'House Account / Late Fee'")
+           f"AND NOT {rejected} AND coalesce(order_type,'') <> 'House Account / Late Fee'")
     args = []
     if branch_id() is not None:
         sql += " AND coalesce(selling_location_id,1)=?"
@@ -1044,6 +1060,19 @@ def add_status_revision(row):
         row.pop("stored_status"), row.pop("stored_detail_status"), row.pop("status_version_id"), row.get("delivery_recorded"))
 
 
+@contextmanager
+def order_page_snapshot(params):
+    # Free-text scans and payment reviews can take much longer than paging.
+    # Keep them off the shared connection, and never retain their predicates.
+    if params.get("q") or params.get("payment_review"):
+        with closing(get_db()) as con:
+            con.execute("BEGIN")
+            yield con, {}
+    else:
+        with ORDER_PAGES.read(DB) as con:
+            yield con, ORDER_PAGES.cache
+
+
 def order_list(p):
     sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
                 "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
@@ -1057,12 +1086,17 @@ def order_list(p):
         size = min(250, max(5, int(p.get("pageSize", 50))))
     except ValueError:
         page, size = 1, 50
-    con = get_db()
-    try:
-        con.execute("BEGIN")
+    with order_page_snapshot(p) as (con, counts):
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
         sql, args, cards = order_list_query(con, p)
-        total = con.execute("SELECT COUNT(*) FROM orders WHERE 1=1" + sql[sql.index("WHERE 1=1") + len("WHERE 1=1"):], args).fetchone()[0]
+        where = sql[sql.index("WHERE 1=1"):]
+        # Includes the selling location. Re-read page contents and permissions.
+        key = (where, tuple(args))
+        total = counts.get(key)
+        if total is None:
+            total = con.execute("SELECT COUNT(*) FROM orders " + where, args).fetchone()[0]
+            if len(counts) < 64:
+                counts[key] = total
         offset = (page - 1) * size
         rows = [] if offset >= total else [dict(r) for r in con.execute(
             sql + f" ORDER BY {sort} {direction} NULLS LAST, entity_id DESC LIMIT ? OFFSET ?", (*args, size, offset))]
@@ -1076,8 +1110,6 @@ def order_list(p):
             if row["entity_id"] in cards:
                 row["card_match"] = True
             row["wire_out_status"] = states.get(row["entity_id"])
-    finally:
-        con.close()
     return {"total": total, "page": page, "pageSize": size, "rows": rows, "column_preferences": column_preferences}
 
 
@@ -1114,16 +1146,19 @@ async def api_filters(request: Request):
 
 
 def order_filter_options():
-    con = get_db()
-    try:
-        one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
-        return {"statuses": one(f"SELECT DISTINCT {DISPLAY_ORDER_STATUS_SQL} FROM orders ORDER BY 1"),
-                "types": one(f"SELECT DISTINCT {order_intake.EFFECTIVE_TYPE_SQL} FROM orders ORDER BY 1"),
-                "employees": one("SELECT DISTINCT employee FROM orders WHERE employee IS NOT NULL ORDER BY 1"),
-                "designers": one("SELECT DISTINCT designer FROM orders WHERE designer IS NOT NULL ORDER BY 1"),
-                "channels": one("SELECT DISTINCT channel_suffix FROM orders ORDER BY 1")}
-    finally:
-        con.close()
+    with ORDER_FILTERS.read(DB) as con:
+        if "options" not in ORDER_FILTERS.cache:
+            ORDER_FILTERS.cache["options"] = read_order_filters(con)
+        return ORDER_FILTERS.cache["options"]
+
+
+def read_order_filters(con):
+    one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
+    return {"statuses": one(f"SELECT DISTINCT {DISPLAY_ORDER_STATUS_SQL} FROM orders ORDER BY 1"),
+            "types": one(f"SELECT DISTINCT {order_intake.EFFECTIVE_TYPE_SQL} FROM orders ORDER BY 1"),
+            "employees": one("SELECT DISTINCT employee FROM orders WHERE employee IS NOT NULL ORDER BY 1"),
+            "designers": one("SELECT DISTINCT designer FROM orders WHERE designer IS NOT NULL ORDER BY 1"),
+            "channels": one("SELECT DISTINCT channel_suffix FROM orders ORDER BY 1")}
 
 
 @app.get("/api/order/{eid}")
@@ -1166,7 +1201,7 @@ def order_detail(eid):
         ):
             out["detail_status"] = "Taken/Delivered"
         ledger = financials.OrderLedger(con, entity_id=eid,
-                                       reference_index=CUSTOMER_DIRECTORY.reference_index(con))
+                                       reference_index=CUSTOMER_DIRECTORY.ticket_references(con, o["increment_id"]))
         entry = ledger.entries[eid]
         out["financial"] = financials.public_money(financials.ledger_record(entry))
         if entry["source"] != "clone" and entry["flags"]:
@@ -2002,6 +2037,10 @@ async def print_index(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
+    return await run_in_threadpool(order_print_options, eid)
+
+
+def order_print_options(eid):
     with closing(get_db()) as con:
         print_id = order_numbers.archived_print_id(con, eid)
         return {**{v: original_print(con, print_id, v, exists=True) is not None for v in _PRINT_VIEWS},
@@ -8183,9 +8222,38 @@ storefront_operator.install(sys.modules[__name__])
 payment_repair_api.install(sys.modules[__name__])
 
 
+# Fixed labels only. Never include order numbers, search text or session data.
+TIMED_READS = {"/api/orders": "orders", "/api/filters": "filters", "/api/staff/session": "session"}
+
+
+async def timed_read(request, call_next, label):
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        LOGGER.error("POS read failed route=%s error=%s elapsed_ms=%.1f", label,
+                     type(exc).__name__, (time.perf_counter() - started) * 1000)
+        raise
+    elapsed = (time.perf_counter() - started) * 1000
+    staff_ms = getattr(request.state, "staff_ms", 0)
+    if response.status_code >= 500 or elapsed >= 750:
+        LOGGER.warning("POS read route=%s status=%d elapsed_ms=%.1f staff_ms=%.1f",
+                       label, response.status_code, elapsed, staff_ms)
+    if response.status_code == 200:
+        response.headers["Server-Timing"] = f"app;dur={elapsed:.1f}, staff;dur={staff_ms:.1f}"
+    return response
+
+
 @app.middleware("http")
 async def browser_protections(request: Request, call_next):
-    response = await call_next(request)
+    path = request.url.path
+    label = TIMED_READS.get(path)
+    if not label and re.fullmatch(r"/api/order/-?\d+(/prints)?", path):
+        label = "prints" if path.endswith("/prints") else "ticket"
+    if label and request.method == "GET":
+        response = await timed_read(request, call_next, label)
+    else:
+        response = await call_next(request)
     headers = response.headers
     # Only the public renderer may opt a response into search, including when / serves POS.
     if not getattr(request.state, "storefront_indexable", False):

@@ -23,8 +23,11 @@ EVIDENCE_FIELDS = ("entity_id", "kind", "business_date", "invoice_total", "paid"
 STATEMENT_NOTE = "Imported statement as of "
 
 
-class CustomerDirectory:
-    """Reuse customer and ledger reads while SQLite reports the same database version."""
+class SnapshotReader:
+    """Reuse read-only results only inside the same file and SQLite data version.
+
+    Each reader owns its connection. Its cache is valid only under read()'s lock.
+    """
 
     def __init__(self):
         self._lock = Lock()
@@ -34,13 +37,7 @@ class CustomerDirectory:
 
     def _reset(self, version=None):
         self._version = version
-        self._profiles = self._directory = self._reference_index = None
-        self._company_ledger = self._company_report = None
-        self._period = self._period_ledger = None
-        self._due_report = self._receivables_overview = None
-        self._reports = OrderedDict()
-        self._order_ids = defaultdict(list)
-        self._list_rows = {}
+        self.cache = {}
 
     def close(self):
         with self._lock:
@@ -70,6 +67,19 @@ class CustomerDirectory:
                     self._reset(version)
                 yield db
 
+
+class CustomerDirectory(SnapshotReader):
+    def _reset(self, version=None):
+        super()._reset(version)
+        self._profiles = self._directory = self._reference_index = None
+        self._company_ledger = self._company_report = None
+        self._period = self._period_ledger = None
+        self._due_report = self._receivables_overview = None
+        self._tickets = OrderedDict()
+        self._reports = OrderedDict()
+        self._order_ids = defaultdict(list)
+        self._list_rows = {}
+
     def profiles(self, db):
         if self._profiles is None:
             self._profiles = customer_accounts.Accounts(db)
@@ -93,6 +103,19 @@ class CustomerDirectory:
         if key not in self.directory(db).profiles:
             return None
         return self._report_for(db, {key})
+
+    def ticket_references(self, db, increment_id):
+        if self._reference_index is not None:
+            return self._reference_index
+        # Don't construct a shop-wide tax ledger just to inspect one ticket.
+        number = financials.OrderReferenceIndex.ticket_number(increment_id)
+        if not number:
+            return self.reference_index(db)
+        if number not in self._tickets:
+            self._tickets[number] = financials.OrderReferenceIndex.for_ticket(db, number)
+            if len(self._tickets) > 16:
+                self._tickets.popitem(last=False)
+        return self._tickets[number]
 
     def reference_index(self, db):
         if self._reference_index is None:
