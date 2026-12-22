@@ -1280,6 +1280,77 @@ test("browser ticket confirmation can be disabled there and restored from a prev
 });
 
 
+test("driver adds a pending paper ticket from a custom list and completes it on the master list", async () => {
+  const nodes = new Map(), calls = [], date = "2026-11-18", id = "d".repeat(32);
+  let rows = [], prompts = 0;
+  function element() {
+    const events = {};
+    return {value: "", children: [], classList: {toggle() {}}, hidden: false,
+      getContext: () => ({fillRect() {}}), reset() {},
+      addEventListener(name, fn) { events[name] = fn; },
+      replaceChildren(...items) { this.children = items; },
+      append(...items) { this.children.push(...items); }, prepend(child) { this.children.unshift(child); },
+      showModal() { this.open = true; }, close() { this.open = false; events.close?.(); }};
+  }
+  function get(name) {
+    if (!nodes.has(name)) nodes.set(name, element());
+    return nodes.get(name);
+  }
+  const context = vm.createContext({
+    document: {getElementById: get, addEventListener() {}, createElement: element},
+    window: {confirm() { prompts++; return true; }, addEventListener() {}, matchMedia: () => ({}),
+      sessionStorage: {getItem: () => "paused"}},
+    navigator: {}, setInterval() {}, Option: function(label, value) { this.value = String(value); },
+    deliveryRequestKey: () => id,
+    bindDeliveryPhoto: () => ({reset() {}, payload: async () => "photo-at-door"}),
+    fetch: async (url, options) => {
+      if (options.body) {
+        const data = JSON.parse(options.body);
+        calls.push({url, data});
+        if (url.endsWith("/paper-stops")) rows = [{paper_stop_id:id, delivery_date:date, outcome:"pending",
+          recipient:data.destination, ticket_reference:data.ticket_reference}];
+        else rows = [{paper_id:7, outcome:"delivered", has_photo:true}];
+      }
+      return {ok:true, json:async () => ({today:date, date, rows, locations:[{id:1,name:"Main"}],
+        lists:[{id:2,name:"South"}]})};
+    },
+  });
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8"), context);
+  const refresh = () => new Promise(resolve => setImmediate(resolve));
+  await refresh();
+  get("driver-list").value = "2";
+  get("log-paper").onclick();
+  assert.equal(get("proof-title").textContent, "Add a Paper Ticket Delivery");
+  for (const field of ["proof-location","proof-details","proof-photo-fields","signature-box"])
+    assert.equal(get(field).hidden, true);
+  get("paper-destination").value = "Taylor";
+  get("paper-reference").value = "PT-42";
+  get("paper-location").value = "1";
+  await get("complete").onsubmit({preventDefault() {}});
+  await refresh();
+  assert.equal(prompts, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/delivery-log/api/paper-stops");
+  assert.equal(calls[0].data.date, date);
+  assert.equal("photo" in calls[0].data, false);
+  assert.equal(get("driver-list").value, "");
+  const card = get("pending-stops").children[0];
+  assert.match(card.children[0].textContent, /Paper ticket PT-42/);
+  const complete = card.children.at(-1).children[0];
+  assert.equal(complete.textContent, "Mark delivered");
+  complete.onclick();
+  assert.equal(get("paper-fields").hidden, true);
+  for (const field of ["proof-location","proof-details","proof-photo-fields","signature-box"])
+    assert.equal(get(field).hidden, false);
+  await get("complete").onsubmit({preventDefault() {}});
+  await refresh();
+  assert.equal(prompts, 1);
+  assert.equal(calls[1].url, "/delivery-log/api/paper-stops/" + id + "/delivered");
+  assert.equal(calls[1].data.photo, "photo-at-door");
+  assert.equal(calls[1].data.signature, null);
+  assert.equal(get("delivered-title").textContent, "Delivered (1)");
+});
+
 test("driver proof prompts on missing GPS and only omits it after confirmation", async () => {
   const driverSource = readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8")
     .replace(/\nrefreshStops\(\);\s*$/, "\n");

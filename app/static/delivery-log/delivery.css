@@ -53,5 +53,5 @@ dialog::backdrop { background: #14291f8c; }
 #photo-status.error { color: #9a271e; }
 #photo-preview { display: block; width: auto; max-width: 100%; max-height: 160px; margin-top: .5rem; border-radius: 7px; }
 #remove-photo { margin-top: .5rem; }
-#log-paper { margin-top: .65rem; }
+#log-paper { margin: .65rem 0 1rem; width: 100%; }
 

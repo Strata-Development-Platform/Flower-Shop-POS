@@ -131,6 +131,96 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(next(x for x in board["rows"] if x["id"] == 2)["status"], "ready for delivery")
         self.assertTrue(next(x for x in board["rows"] if x["id"] == 3)["done"])
 
+    def test_paper_ticket_stays_pending_until_driver_collects_proof(self):
+        import base64
+        from io import BytesIO
+        from uuid import uuid4
+        from PIL import Image
+
+        url = self.phone + "/paper-stops"
+        history = "/api/delivery-history?calendar=true&date=" + self.day
+        entry = dict(request_key=uuid4().hex, date=self.day, location_id=1, destination="Taylor",
+                     address="12 Paper Street", ticket_reference="PT-42", time="11:30")
+        self.assertIn("Add a Paper Ticket Delivery", self.a.get("/delivery-log").text)
+        self.f.share_driver_location(self.a)
+        original = self.board()
+        queued = self.post(self.a, url, entry)
+        self.assertEqual(self.post(self.a, url, entry), queued)
+        board = self.board()
+        self.assertEqual(board["revision"], original["revision"])
+        self.assertEqual(board["rows"], original["rows"])
+        self.assertEqual(len(board["paper"]), 1)
+        self.assertEqual(self.get(self.owner, history)["rows"], [])
+        self.assertNotIn(self.day, self.get(self.owner, history)["days"])
+        for client in (self.a, self.b):
+            stops = [r for r in self.stops(client)["rows"] if r.get("paper_stop_id")]
+            self.assertEqual(stops, board["paper"])
+            self.assertEqual(stops[0]["outcome"], "pending")
+            self.assertEqual(stops[0]["scheduled_time"], "11:30")
+            self.assertEqual(stops[0]["recipient"], "Taylor")
+        with self.pos.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM delivery_log_delivery_locations").fetchone()[0], 0)
+        finish = f"{url}/{queued['paper_stop_id']}/delivered"
+        self.assertTrue(self.post(self.b, finish, {"date": self.day}, 409)["location_required"])
+        self.post(self.b, finish, {"date": self.day, "without_location": True, "photo": "bad"}, 400)
+        self.assertEqual(self.board()["paper"], board["paper"])
+        key = self.f.share_driver_location(self.b)
+        image = BytesIO()
+        Image.new("RGB", (12, 10), "green").save(image, format="PNG")
+        proof = base64.b64encode(image.getvalue()).decode()
+        payload = dict(date=self.day, location_share_key=key, photo=proof, signature=proof,
+                       recipient="Received by Lee", note="Front desk", actual_miles=4)
+        record = self.post(self.b, finish, payload)["id"]
+        self.assertTrue(self.post(self.a, finish, {"date": self.day, "without_location": True})["already_delivered"])
+        self.assertEqual(self.post(self.a, url, entry), queued)
+        self.assertEqual([x["outcome"] for x in self.board()["paper"]], ["delivered"])
+        self.assertFalse(any(r.get("paper_stop_id") for r in self.stops(self.b)["rows"]))
+        saved = self.get(self.owner, history)
+        self.assertEqual(saved["days"][self.day], 1)
+        self.assertEqual(saved["rows"][0]["record_id"], record)
+        self.assertEqual(saved["rows"][0]["ticket_reference"], "PT-42")
+        self.assertEqual(saved["rows"][0]["driver_id"], self.bid)
+        self.assertEqual(saved["rows"][0]["recipient"], "Received by Lee")
+        for kind in ("photo", "signature"):
+            self.assertEqual(self.b.get(f"{self.phone}/proof/paper/{record}/{kind}").status_code, 200)
+        report = self.owner.get(f"/api/delivery-history/report/paper/{record}")
+        self.assertIn("33.490000", report.text)
+        self.assertIn("Front desk", report.text)
+        with self.pos.get_db() as db:
+            self.assertEqual(db.execute("SELECT created_by FROM delivery_log_paper WHERE id=?", (record,)).fetchone()[0], self.aid)
+            self.assertEqual(db.execute("SELECT driver_id FROM delivery_log_delivery_locations WHERE paper_id=?", (record,)).fetchone()[0], self.bid)
+
+    def test_paper_stop_store_date_and_concurrent_completion(self):
+        from uuid import uuid4
+
+        url = self.phone + "/paper-stops"
+        other, _ = self.driver("West", self.f.branch)
+        entry = dict(request_key=uuid4().hex, date=self.day, location_id=1, destination="Hospital")
+        self.post(self.f.client(), url, entry, 401)
+        self.post(other, url, entry, 403)
+        self.post(self.a, url, dict(entry, destination="  "), 400)
+        self.post(self.a, url, dict(entry, time="30:00"), 400)
+        key = self.post(self.a, url, entry)["paper_stop_id"]
+        self.assertFalse(any(r.get("paper_stop_id") for r in self.stops(other)["rows"]))
+        self.assertEqual(self.get(self.owner, self.api + f"?date={self.day}&location={self.f.branch}")["paper"], [])
+        future = dict(entry, request_key=uuid4().hex, date="2099-02-28")
+        future_key = self.post(self.a, url, future)["paper_stop_id"]
+        self.assertEqual([r["paper_stop_id"] for r in self.board()["paper"]], [key])
+        self.assertEqual(self.get(self.a, self.phone + "/stops?date=2099-02-28")["rows"][-1]["paper_stop_id"], future_key)
+        self.post(self.a, f"{url}/{future_key}/delivered", dict(date=future["date"], without_location=True), 409)
+        finish = f"{url}/{key}/delivered"
+        body = dict(date=self.day, without_location=True)
+        self.post(other, finish, body, 404)
+        self.post(self.a, finish, dict(body, date="2020-01-01"), 409)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda phone: self.post(phone, finish, body), [self.a, self.b]))
+        self.assertEqual(sum(bool(x.get("already_delivered")) for x in results), 1)
+        self.assertEqual(len(self.board()["paper"]), 1)
+        self.assertEqual(self.board()["paper"][0]["outcome"], "delivered")
+        self.assertFalse(next(x for x in self.stops(self.a)["rows"] if x.get("paper_id"))["has_signature"])
+        with self.pos.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM delivery_log_delivery_locations").fetchone()[0], 0)
+
     def test_driver_confirms_missing_gps_without_copying_last_position(self):
         import base64
         from io import BytesIO
