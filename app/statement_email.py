@@ -397,7 +397,8 @@ def deliver(pos, relay, password, messages, *, start=None, settle=None, retry=No
             limited = True
             break
         try:
-            print_documents.attach_pdf(message)
+            if not getattr(message, "_payment_only", False):
+                print_documents.attach_pdf(message)
         except ValueError:
             failed.append(recipient["account_key"])
             if settle:
@@ -568,6 +569,8 @@ def dispatch(pos, request_key=None):
             for row in rows:
                 message = BytesParser(policy=policy.SMTP).parsebytes(row["message"])
                 message._pos_pdf_source, message._pos_pdf_filename, message._pos_additional_pdfs = json.loads(row["documents"])
+                message._payment_only = (message._pos_pdf_source is None and message._pos_pdf_filename is None
+                    and not message._pos_additional_pdfs and message.get("X-POS-Payment-Only")=="1")
                 messages.append(({"account_key": row["account_key"]}, message))
             outcome = deliver(pos, relay, password, messages,
                 start=lambda account: set_message_state(pos, key, lease, account, "sending"),
@@ -622,6 +625,11 @@ def process(pos, user_id, body, *, send):
         try:
             relay, password = configuration(pos, settings)
             preview, messages, digest = prepare(pos, db, body, settings, relay)
+            plans = None
+            if "payment_request" in body:
+                plans = pos.payment_requests.plans(pos, db, body, preview, messages)
+                digest = hmac.new(pos.SECRET, json.dumps([digest, [plan[0] for plan in plans]],
+                    sort_keys=True).encode(), hashlib.sha256).hexdigest()
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
         except OSError:
@@ -632,6 +640,8 @@ def process(pos, user_id, body, *, send):
             return JSONResponse({"error": "The document or recipient changed. Preview the email again."}, 409)
         if not messages:
             return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
+        if plans:
+            messages = pos.payment_requests.issue(pos, db, plans, request_key)
         saved = enqueue_request(pos, db, request_key, user_id, payload, relay, messages,
                                 [row["account_key"] for row in preview if row["reason"]])
     dispatch(pos, request_key)

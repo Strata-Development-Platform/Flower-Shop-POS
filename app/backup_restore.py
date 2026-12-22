@@ -35,7 +35,7 @@ CATEGORIES = {
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_item_recipes proposal_images proposal_payments
                 proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper_stops delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_sources storefront_reviews storefront_review_optouts storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
+                wire_out_orders statement_email_requests payment_requests request_payments gift_cards gift_card_redemptions gift_card_issues storefront_sources storefront_reviews storefront_review_optouts storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_punch_locations time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
@@ -536,6 +536,8 @@ def restore(db, archive, manifest, categories, audit, actor):
             db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
             if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'
                 AND NOT EXISTS (SELECT 1 FROM payments p WHERE g.ledger_key='payments:' || p.id)
+                AND NOT EXISTS (SELECT 1 FROM proposal_payments p
+                    WHERE g.ledger_key='proposal_payments:' || p.id AND p.request_id=g.checkout_key)
                 AND NOT EXISTS (SELECT 1 FROM account_collection_requests a
                     WHERE g.ledger_key='account:' || a.request_key AND EXISTS
                     (SELECT 1 FROM invoice_collections c WHERE c.account_request_key=a.request_key)) LIMIT 1""").fetchone():
@@ -553,6 +555,10 @@ def restore(db, archive, manifest, categories, audit, actor):
             db.execute("UPDATE stripe_test_terminal_cancellations SET intent_state='uncertain' WHERE intent_state='sending'")
         if table_columns(db,"gateway_refund_intents"):
             db.execute("UPDATE gateway_refund_intents SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"payment_requests"):
+            db.execute("UPDATE payment_requests SET state='cancelled' WHERE state<>'paid'")
+        if table_columns(db,"payment_request_settings"):
+            db.execute("UPDATE payment_request_settings SET enabled=0")
         if table_columns(db,"storefront_payment_sessions"):
             db.execute("UPDATE storefront_payment_sessions SET expires=0")
         if table_columns(db,"gateway_collection_refund_intents"):

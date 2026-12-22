@@ -42,7 +42,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import clover_cloud, order_notifications, split_payments
+    from . import clover_cloud, order_notifications, split_payments, payment_requests
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
@@ -52,7 +52,7 @@ if __package__:
     from . import timeclock_location
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
-    import order_drafts, split_payments
+    import order_drafts, split_payments, payment_requests
     import customer_duplicates
     import cash_tender
     import customer_updates
@@ -494,6 +494,7 @@ async def app_lifespan(_app):
     late_fee_worker = asyncio.create_task(late_fees.run(sys.modules[__name__]))
     review_worker = asyncio.create_task(storefront.storefront_marketing.run(sys.modules[__name__]))
     email_worker = asyncio.create_task(statement_email.run(sys.modules[__name__]))
+    installments = asyncio.create_task(payment_requests.run(sys.modules[__name__]))
     try:
         yield
     finally:
@@ -504,6 +505,7 @@ async def app_lifespan(_app):
         outbound_orders.cancel()
         late_fee_worker.cancel()
         email_worker.cancel()
+        installments.cancel()
         review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
@@ -519,6 +521,8 @@ async def app_lifespan(_app):
             await late_fee_worker
         with suppress(asyncio.CancelledError):
             await email_worker
+        with suppress(asyncio.CancelledError):
+            await installments
         with suppress(asyncio.CancelledError):
             await review_worker
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
@@ -7330,6 +7334,8 @@ async def proposal_payments_add(pid: int, request: Request):
         elif kind != "payment" and not applies:
             already = con.execute("SELECT coalesce(sum(amount),0) FROM proposal_payments WHERE proposal_id=? AND kind=?", (pid,kind)).fetchone()[0]
             due = max(deposit["amount_cents"] - financials.cents(already), 0)
+        if con.execute("SELECT 1 FROM payment_requests WHERE target=? AND pending IS NOT NULL", (f"proposal:{pid}",)).fetchone():
+            return JSONResponse({"error":"Verify the pending online payment before collecting more."},409)
         if 'split_due' in body and (not request_id or due is None or due!=body['split_due']
                 or method not in ('credit_card','check','cash') or financials.cents(amount)>due
                 or method=='check' and not check_number or method=='credit_card' and body.get('external_card_confirmed') is not True):
@@ -8164,6 +8170,7 @@ order_payment_type.install(sys.modules[__name__])
 order_removal.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
+payment_requests.install(sys.modules[__name__])
 customer_duplicates.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])
 imported_payments.install(sys.modules[__name__])

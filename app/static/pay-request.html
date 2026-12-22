@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Review and pay</title>
+    <link rel="stylesheet" href="/static/payment-requests.css" />
+    <script src="/static/cardpointe-tokenizer.js" defer></script>
+    <script src="/static/pay-request.js" defer></script>
+  </head>
+  <body class="pay-page">
+    <main>
+      <header>
+        <img id="logo" alt="" hidden />
+        <div>
+          <h1 id="shop">Review and pay</h1>
+          <div id="phone"></div>
+        </div>
+      </header>
+      <section id="summary" hidden>
+        <div id="label"></div>
+        <h2 id="due"></h2>
+        <div id="expires"></div>
+        <button id="pdf" class="minor" hidden>Download PDF</button>
+      </section>
+      <section id="receipts" hidden></section>
+      <form id="review" hidden>
+        <div id="invoices"></div>
+        <label id="amount-label"
+          >Payment amount ($)<input id="amount" type="number" required min=".01" step=".01" inputmode="decimal"
+        /></label>
+        <button>Review payment</button>
+      </form>
+      <form id="payment" hidden>
+        <div id="charges"></div>
+        <button type="button" id="edit" class="minor">Change amount</button>
+        <fieldset id="accept" hidden>
+          <legend>Accept this proposal</legend>
+          <p>Review the attached proposal and all terms before signing.</p>
+          <label>Full name<input name="signer" maxlength="120" minlength="2" required /></label>
+          <label class="choice"
+            ><input type="checkbox" name="agree" required /> I am authorized to accept this proposal. I agree to
+            its terms and intend my typed name to be my electronic signature when this payment succeeds.</label
+          >
+        </fieldset>
+        <fieldset>
+          <legend>Billing information</legend>
+          <label>Name on card<input name="name" autocomplete="cc-name" maxlength="30" required /></label>
+          <label
+            >Street address<input name="address" autocomplete="address-line1" maxlength="30" required
+          /></label>
+          <label
+            >Apartment or suite (optional)<input name="address2" autocomplete="address-line2" maxlength="30"
+          /></label>
+          <div class="pay-columns">
+            <label>City<input name="city" autocomplete="address-level2" maxlength="30" required /></label>
+            <label
+              >State / region<input name="region" autocomplete="address-level1" maxlength="20" required
+            /></label>
+            <label>Postal code<input name="postal" autocomplete="postal-code" maxlength="10" required /></label>
+            <label
+              >Country code<input
+                name="country"
+                value="US"
+                autocomplete="country"
+                pattern="[A-Za-z]{2}"
+                maxlength="2"
+                required
+            /></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Card details</legend>
+          <div id="card"></div>
+          <p id="card-note">Card entry provided by CardPointe.</p>
+          <button type="button" id="reset-card" class="minor" hidden>Re-enter card</button>
+        </fieldset>
+        <button id="pay" disabled>Pay</button>
+      </form>
+      <p role="status" id="notice">Checking your payment request…</p>
+      <button class="minor" id="reload" hidden>Check payment status</button>
+    </main>
+  </body>
+</html>

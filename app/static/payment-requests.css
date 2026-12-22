@@ -1,0 +1,237 @@
+.pay-page {
+  background: #f4f6f1;
+  color: #193a31;
+  font:
+    16px/1.55 system-ui,
+    sans-serif;
+  margin: 0;
+  padding: clamp(8px, 4vw, 42px);
+  --accent: #215c46;
+}
+.pay-page * {
+  box-sizing: border-box;
+}
+.pay-page main {
+  max-width: 570px;
+  margin: auto;
+  background: white;
+  border: 1px solid #dce4dc;
+  border-radius: 18px;
+  box-shadow: 0 6px 24px #173e2f0c;
+  padding: clamp(16px, 5vw, 36px);
+}
+.pay-page header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.pay-page img {
+  max-width: 85px;
+  max-height: 76px;
+}
+.pay-page h1,
+.pay-page h2 {
+  font:
+    600 1.65rem/1.25 Georgia,
+    serif;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.pay-page h2 {
+  font-size: 2rem;
+}
+.pay-page #summary {
+  padding: 20px;
+  margin: 22px 0;
+  background: #edf4ee;
+  border-radius: 12px;
+}
+.pay-page #expires,
+.pay-page small,
+.pay-page #card-note,
+.pay-page #phone {
+  font-size: 0.91rem;
+  color: #52665e;
+}
+.pay-page label,
+.request-controls label,
+.request-panel label {
+  display: block;
+  margin: 10px 0;
+}
+.pay-page input:not([type="checkbox"]) {
+  padding: 10px;
+  width: 100%;
+  font-size: 16px;
+  color: inherit;
+  border: 1px solid #9eb0a7;
+  border-radius: 6px;
+  display: block;
+}
+.pay-page fieldset,
+.request-controls {
+  border: 1px solid #d8e1d9;
+  border-radius: 10px;
+  padding: 14px;
+  margin: 20px 0;
+  min-width: 0;
+}
+.pay-page button {
+  display: block;
+  width: 100%;
+  padding: 14px;
+  background: var(--accent);
+  color: white;
+  border: 0;
+  font:
+    600 1rem/1.3 system-ui,
+    sans-serif;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.pay-page button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.pay-page button.minor {
+  background: transparent;
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: 0.95rem;
+  padding: 10px 0;
+  width: auto;
+}
+.pay-page .choice,
+.request-controls .choice,
+.request-panel .choice {
+  display: flex;
+  gap: 9px;
+  align-items: baseline;
+  line-height: 1.35;
+}
+.pay-page input[type="checkbox"],
+.request-controls input[type="checkbox"],
+.request-panel input[type="checkbox"] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: #255846;
+}
+.pay-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+}
+.pay-line {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  gap: 12px;
+}
+#charges .pay-line:last-child {
+  border-top: 1px solid #bccbc2;
+  font-size: 1.25em;
+}
+.pay-page [hidden],
+.request-controls [hidden],
+.request-panel [hidden] {
+  display: none !important;
+}
+.pay-page #notice:empty {
+  display: none;
+}
+.pay-page article {
+  padding: 14px 0;
+  border-top: 1px solid #d8e1d9;
+}
+@media print {
+  .pay-page form,
+  .pay-page button,
+  .pay-page #notice,
+  .pay-page #expires,
+  .pay-page #due {
+    display: none !important;
+  }
+  .pay-page main {
+    border: none;
+    box-shadow: none;
+  }
+}
+@media (max-width: 400px) {
+  .pay-page fieldset {
+    padding: 6px;
+  }
+  .pay-page main {
+    padding: 12px;
+  }
+  .pay-page .pay-columns {
+    display: block;
+  }
+}
+
+.request-panel {
+  width: min(790px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #c1cfc7;
+  border-radius: 14px;
+  color: #183e32;
+}
+.request-panel::backdrop {
+  background: #152e2866;
+}
+.request-panel article {
+  border-top: 1px solid #ccd8d0;
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.request-panel .bar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.request-panel [data-actions] {
+  justify-content: flex-start;
+  margin-top: 9px;
+}
+.request-panel details {
+  padding: 12px;
+  background: #f3f7f3;
+  border-radius: 8px;
+}
+.request-panel summary {
+  font-weight: bold;
+  cursor: pointer;
+}
+.request-panel button,
+.request-date button {
+  min-height: 36px;
+}
+.request-controls .request-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.request-date input,
+.request-panel input[type="date"] {
+  max-width: 155px;
+  min-width: 0;
+}
+.request-controls input,
+.request-controls select {
+  max-width: 100%;
+  display: block;
+}
+.request-controls {
+  background: #f3f7f3;
+  line-height: 1.45;
+}
+.request-panel [role="status"] {
+  color: #94410b;
+}
+#p-email-dialog {
+  max-height: 90dvh;
+  overflow: auto;
+}

@@ -39,11 +39,12 @@ const POSCommon = Object.freeze({
     const $ = selector => document.querySelector(selector);
     const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
     const send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
-    let revision = 0, sending = false;
+    let revision = 0, sending = false, links;
     let pending;
     function open() {
       status.textContent = "";
       send.disabled = true;
+      if (label === "proposal") links = globalThis.POSPaymentRequests?.controls(dialog,status,true,true,() => address.oninput());
       dialog.showModal();
       return prepare(++revision, label === "receipt");
     }
@@ -62,12 +63,14 @@ const POSCommon = Object.freeze({
       const scope = useBuyer ? {} : {recipient_email: address.value.trim()};
       status.textContent = `Preparing ${label}…`;
       try {
+        if (links) Object.assign(scope, links.read());
         const result = await request(`${endpoint}/preview`, scope);
         if (!dialog.open || current !== revision) return;
         const row = result.rows[0];
         if (useBuyer) address.value = row?.email || "";
         if (!row || row.reason) {status.textContent = row?.reason || "Cannot prepare this email."; return;}
         status.textContent = `Ready to send the ${label} to ${row.email}.`;
+        if (row.payment_summary) status.textContent += " " + row.payment_summary;
         if (row.previous_receipt) {
           const previous = row.previous_receipt.state;
           const warning = previous === "sent" ? "A receipt was already sent." :
@@ -82,6 +85,7 @@ const POSCommon = Object.freeze({
         send.onclick = async () => {
           if (sending || current !== revision || !dialog.open) return;
           sending = true;
+          if (links) links.panel.disabled = true;
           address.disabled = send.disabled = close.disabled = true;
           status.textContent = `Sending ${label}…`;
           try {
@@ -100,6 +104,7 @@ const POSCommon = Object.freeze({
               return;
             }
             status.textContent = error.message + " You can retry this same request.";
+            if (links) links.panel.disabled = false;
             send.textContent = "Retry email"; send.disabled = false;
           } finally {sending = false; close.disabled = false;}
         };

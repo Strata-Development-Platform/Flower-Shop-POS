@@ -183,6 +183,11 @@ def initialize(con):
     con.execute(cardpointe_pos_checkout.TICKET_SCHEMA)
     timeclock.migrate(con)
     terminal_print_queue.migrate(con)
+    if __package__:
+        from . import payment_requests
+    else:
+        import payment_requests
+    payment_requests.migrate(con)
     statement_email.migrate(con)
     storefront.migrate(con)
     inventory_reservations.migrate(con)

@@ -112,6 +112,7 @@ function bindDisplaySettings(saved) {
 async function startStaffWorkspace() {
   activeStaff = await jget("/api/staff/session");
   bindDisplaySettings(activeStaff.display);
+  if (globalThis.POSPaymentRequests) await POSPaymentRequests.start();
   const select = $("#active-location");
   const options = activeStaff.locations.map(location => new Option(location.name, String(location.id)));
   if (activeStaff.company_reports && (options.length > 1 || activeStaff.location == null)) options.push(new Option("All locations", ""));
