@@ -466,6 +466,7 @@ ROUTES = {
     "resolve_imported_payment_reviews": "company_receivables",
     "print_receivable_statement": "account_history", "print_account_document": "account_history",
     "preview_statement_email": "company_receivables", "send_statement_email": "company_receivables",
+    "payment_request_list": "authenticated", "payment_request_manage": "authenticated",
     "email_batch_status": "authenticated",
     "proposal_component_list": "events", "proposal_component_manage": "events",
     "api_proposals": "events", "api_proposal_templates": "events", "api_create_proposal": "events",

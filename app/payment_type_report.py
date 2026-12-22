@@ -144,7 +144,12 @@ def has_proposals(db):
 def proposal_activity(db, start, end, location, *, recorded_only=False):
     if not has_proposals(db):
         return
-    for row in db.execute("""SELECT a.proposal_id,a.amount,a.method,a.kind,a.paid_on,a.created_at,a.source,a.check_number
+    # Online card fees are collected in addition to the principal applied to the event.
+    online = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='request_payments'").fetchone():
+        online = dict(db.execute("""SELECT ledger_key,fee+tax FROM request_payments
+            WHERE ledger_key LIKE 'proposal_payments:%' AND posted IS NOT NULL"""))
+    for row in db.execute("""SELECT a.id,a.proposal_id,a.amount,a.method,a.kind,a.paid_on,a.created_at,a.source,a.check_number
             FROM proposal_payments a JOIN proposals p ON p.entity_id=a.proposal_id
             WHERE (? IS NULL OR coalesce(p.location_id,1)=?)""", (location, location)):
         if recorded_only and row["source"] != "clone":
@@ -154,6 +159,7 @@ def proposal_activity(db, start, end, location, *, recorded_only=False):
         if financials.within(day, start, end) and amount and amount > 0:
             activity = {"deposit": "Proposal deposit", "retainer": "Proposal retainer"}.get(row["kind"], "Proposal payment")
             bucket = "archive_adjustments" if payment_types.identity(row["method"])[0] == payment_types.HOUSE else "received"
+            amount += online.get(f"proposal_payments:{row['id']}", 0)
             yield (day, f"Proposal {row['proposal_id']}", row["method"], activity, bucket, amount, row["check_number"])
 
 

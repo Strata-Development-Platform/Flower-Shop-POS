@@ -606,7 +606,7 @@ async function openProposal(pid, initialPanel = "design") {
     </section></div>
     <dialog class="proposal-email-dialog" id="p-email-dialog" aria-labelledby="p-email-title">
       <h2 id="p-email-title">Email proposal</h2>
-      <p>The proposal will be attached as a PDF.</p>
+      <p data-pdf-note>The proposal will be attached as a PDF.</p>
       <label class="proposal-field">To <input id="p-email-address" type="email" maxlength="254" value="${esc(customer.email || "")}" required></label>
       <p><a target="_blank" rel="noopener" href="/print/proposal/${pid}/contract?format=pdf">Download proposal PDF</a></p>
       <p id="p-email-status" role="status"></p>
@@ -5481,7 +5481,7 @@ function statementEmailPanel(inline) {
   return `<${tag} id="${prefix}-dialog" aria-labelledby="${prefix}-title"${inline ? " hidden" : ""}>
   <h2 id="${prefix}-title" tabindex="-1"${inline ? " hidden" : " autofocus"}>Email statements</h2>
   <p id="${prefix}-reviewed-scope"></p>
-  <p class="sub">Each email includes the formatted document and its matching PDF attachment.</p>
+  <p class="sub" data-pdf-note>Each email includes the formatted document and its matching PDF attachment.</p>
   <div id="${prefix}-invoice-option" hidden>
     <label><input id="${prefix}-include-unpaid" type="checkbox"> Include unpaid invoices</label>
     <p class="sub">Attach invoice PDFs for the verified unpaid and partially paid invoices on each customer's statement.</p>
@@ -5545,6 +5545,13 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
     send.textContent = documentLabel ? "Send " + documentLabel : "Send statements";
     close.textContent = inline ? "Clear batch" : "Cancel";
     send.onclick = null;
+    if (globalThis.POSPaymentRequests) {
+      dialog.querySelector(".request-controls")?.remove();
+      const note = dialog.querySelector("[data-pdf-note]");
+      if(note?.dataset.initial)note.textContent=note.dataset.initial;
+    }
+    const linkControls = !documentLabel && globalThis.POSPaymentRequests?.controls(dialog, preview,
+      false, single, () => includeUnpaid.onchange());
     invoiceOption.hidden = Boolean(scope.document);
     includeUnpaid.checked = scope.include_unpaid_invoices === true;
     includeUnpaid.disabled = false;
@@ -5589,6 +5596,8 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
       const previewColumns = [...columns, ...(reviewedScope.include_unpaid_invoices
         ? [["unpaid_invoice_count", "Unpaid invoices attached", "num"]] : [])];
       try {
+        if (linkControls) Object.assign(reviewedScope,linkControls.read());
+        if (reviewedScope.payment_request) previewColumns.push(["payment_summary","Payment request"]);
         const {rows, digest} = await jpost(endpoint + "/preview", reviewedScope);
         if (!isOpen() || current !== revision) return;
         if (single && rows[0]) {
@@ -5612,6 +5621,7 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
           if (sending || send.disabled || !isOpen() || current !== revision) return;
           sending = true;
           if (inline) dialog.closest(".panel").inert = true;
+          if (linkControls) linkControls.panel.disabled = true;
           includeUnpaid.disabled = true;
           address.disabled = true;
           send.disabled = close.disabled = true;

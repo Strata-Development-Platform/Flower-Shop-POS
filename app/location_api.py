@@ -852,7 +852,7 @@ def register_collections(app, pos, data, user, audit):
             raise ValueError("Enter a positive payment amount within the supported range.")
         return method, amount
 
-    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None, invoice_allocations=None, waive=False):
+    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None, invoice_allocations=None, waive=False, online=False):
         payment_types.validate_tender(con, method)
         account = account_invoices(report or receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
         if not account:
@@ -860,6 +860,8 @@ def register_collections(app, pos, data, user, audit):
         report, key, invoices, totals = account
         unallocated = sum(row["open_balance"] for row in report.late_fees.get(key, ()))
         payable = max(totals["open_balance"] - unallocated, 0)
+        if not online and con.execute("SELECT 1 FROM payment_requests WHERE target=? AND pending IS NOT NULL",(key,)).fetchone():
+            return error("Verify the pending online account payment before collecting more.",409)
         excess = max(amount - payable, 0)
         credit_customer = report.accounts.profiles[key].get("customer_id")
         if excess and getattr(pos,'cardpointe_test_accounts',None) and pos.cardpointe_test_accounts.is_test_account(con,credit_customer):
@@ -1061,6 +1063,11 @@ def register_collections(app, pos, data, user, audit):
                           "fee_cents": fee, "fee_tax_cents": fee_tax, "check_number": check_number}))
         return collection_id
 
+    # Share native allocations, fee calculations and ledger writes with payment requests.
+    pos.request_account_invoices = account_invoices
+    pos.request_account_quote = account_quote
+    pos.request_invoice_post = record_invoice_payment
+
     @app.post("/api/collections/accounts/{customer_id}")
     async def collect_account(customer_id: str, request: Request):
         if denied := await pos.guard(request):
@@ -1260,6 +1267,8 @@ def register_collections(app, pos, data, user, audit):
                 invoice = report.invoice(eid)
                 if not invoice or invoice["open_balance"] is None or not invoice["account_key"]:
                     return error("Only a confirmed open house-account invoice can accept a payment.", 409)
+                if con.execute("SELECT 1 FROM payment_requests WHERE target=? AND pending IS NOT NULL",(invoice["account_key"],)).fetchone():
+                    return error("Verify the pending online payment before collecting more.",409)
                 excess = max(amount - invoice["open_balance"], 0)
                 try:
                     pos.store_credit.confirmed(body, excess)
@@ -1556,6 +1565,12 @@ def collection_tax_days(con, rows, start, end, location):
         UNION ALL SELECT a.posted_at, -a.fee_tax_cents, o.status, o.detail_status
         FROM invoice_adjustments a JOIN orders o USING (entity_id)
         WHERE a.fee_tax_cents>0 AND (? IS NULL OR coalesce(o.selling_location_id,1)=?)""", (location,location,location,location))
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='request_payments'").fetchone():
+        from itertools import chain
+        records = chain(records, con.execute("""SELECT p.posted,p.tax AS amount
+            FROM request_payments p JOIN payment_requests r ON r.id=p.request_id
+            WHERE p.posted IS NOT NULL AND p.tax>0 AND r.target LIKE 'proposal:%'
+            AND (? IS NULL OR r.location=?)""", (location,location)))
     for record in records:
         day = financials.date_text(record["posted"], utc=True)
         if not day or not financials.within(day, start, end):

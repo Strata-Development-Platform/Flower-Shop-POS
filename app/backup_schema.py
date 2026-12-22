@@ -1,7 +1,7 @@
 """Trusted definitions for optional tables restored before first use."""
 
 if __package__:
-    from . import proposal_components
+    from . import proposal_components, payment_requests
     from .customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
@@ -20,7 +20,7 @@ if __package__:
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
     from . import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 else:
-    import proposal_components
+    import proposal_components, payment_requests
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
@@ -40,6 +40,8 @@ else:
     import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 
 OPTIONAL = {
+    "payment_requests": payment_requests.REQUESTS,
+    "request_payments": payment_requests.POSTINGS,
     "proposal_components": proposal_components.CATALOG,
     "proposal_item_recipes": proposal_components.RECIPES,
     "order_intake_drafts": order_drafts.SCHEMA,

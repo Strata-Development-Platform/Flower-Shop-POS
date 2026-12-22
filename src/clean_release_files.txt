@@ -111,6 +111,8 @@ app/order_removal.py
 app/order_ticket.py
 app/payment_details.py
 app/payment_receipts.py
+app/payment_requests.py
+app/request_checkout.py
 app/payment_repair_api.py
 app/payment_type_report.py
 app/payment_types.py
@@ -196,6 +198,10 @@ app/static/payment-repairs.js
 app/static/payroll.js
 app/static/phone-app.js
 app/static/pos-common.js
+app/static/payment-requests.js
+app/static/pay-request.html
+app/static/pay-request.js
+app/static/payment-requests.css
 app/static/split-payments.js
 app/static/split-payments.css
 app/static/pos-sw.js
