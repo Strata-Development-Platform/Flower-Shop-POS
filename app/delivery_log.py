@@ -42,6 +42,14 @@ CODE_PATTERN = re.compile(r"[A-Za-z0-9]{4,32}")
 MAX_BODY = 7 * 1024 * 1024
 MAX_IMAGE = 4 * 1024 * 1024
 
+# Pending stops have no delivery outcome or proof. Only completed tickets enter
+# delivery_log_paper, which is also used by reports, linking and notifications.
+PAPER_STOP_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_paper_stops (
+    request_key TEXT PRIMARY KEY NOT NULL,
+    location_id INTEGER NOT NULL REFERENCES locations(id),
+    created_by INTEGER NOT NULL REFERENCES staff_accounts(id),
+    delivery_day TEXT NOT NULL, scheduled_time TEXT, ticket_reference TEXT,
+    destination TEXT NOT NULL, address TEXT)"""
 PAPER_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_paper (
     id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER UNIQUE REFERENCES orders(entity_id) ON DELETE SET NULL,
     location_id INTEGER NOT NULL REFERENCES locations(id), driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
@@ -75,6 +83,8 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS delivery_log_proof (
         entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
         delivered_at TEXT NOT NULL, recipient TEXT, note TEXT, photo BLOB, signature BLOB)""",
+    PAPER_STOP_SCHEMA,
+    "CREATE INDEX IF NOT EXISTS idx_paper_stops_day ON delivery_log_paper_stops(delivery_day,location_id)",
     PAPER_SCHEMA,
     POSITION_SCHEMA,
     REPORT_REMOVAL_SCHEMA,
@@ -455,7 +465,7 @@ def completion_fields(data):
     }
 
 
-def paper_fields(data):
+def paper_destination(data):
     day = parse_day(data.get("date"))
     clock = data.get("time") or None
     if clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock)):
@@ -465,8 +475,11 @@ def paper_fields(data):
         raise ValueError("Enter the recipient or destination on the paper ticket.")
     return {"delivery_day": day, "delivery_time": clock, "destination": destination,
             "address": delivery_text(data, "address", "the delivery address", 400),
-            "ticket_reference": delivery_text(data, "ticket_reference", "the paper ticket reference", 80),
-            **completion_fields(data)}
+            "ticket_reference": delivery_text(data, "ticket_reference", "the paper ticket reference", 80)}
+
+
+def paper_fields(data):
+    return paper_destination(data) | completion_fields(data)
 
 
 def proof_changes(data):
@@ -519,12 +532,99 @@ def create_paper(pos, data, *, digest=None):
         if not fields["delivery_time"] and fields["delivery_day"] == today.date().isoformat():
             fields["delivery_time"] = today.strftime("%H:%M")
         fields.update(location_id=location, driver_id=driver_id, created_by=creator, request_key=key, recorded_at=pos.now_iso())
-        cursor = con.execute(f"INSERT INTO delivery_log_paper({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
-                             tuple(fields.values()))
-        if digest is not None and data.get("without_location") is not True:
-            capture_delivery_location(con, "paper", cursor.lastrowid, driver_id, fields["recorded_at"])
-        pos.audit(con, "delivery_log_paper", cursor.lastrowid, "create", None, fields["delivery_day"], actor=actor)
+        return record_paper(pos, con, fields, actor, digest is not None and data.get("without_location") is not True)
+
+
+def record_paper(pos, con, fields, actor, with_position):
+    cursor = con.execute(f"INSERT INTO delivery_log_paper({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
+                         tuple(fields.values()))
+    if with_position:
+        capture_delivery_location(con, "paper", cursor.lastrowid, fields["driver_id"], fields["recorded_at"])
+    pos.audit(con, "delivery_log_paper", cursor.lastrowid, "create", None, fields["delivery_day"], actor=actor)
     return {"ok": True, "id": cursor.lastrowid}
+
+
+def schedule_paper(pos, digest, data):
+    location, key = data.get("location_id"), data.get("request_key")
+    if type(location) is not int or not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{32}", key):
+        return error("Choose a location and reopen the form if needed.")
+    try:
+        fields = paper_destination(data)
+    except ValueError as exc:
+        return error(str(exc))
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        driver = driver_session(con, digest)
+        if not driver:
+            return error("Enter your delivery code again.", 401)
+        if location not in {row["id"] for row in driver_locations(con, driver["id"])}:
+            return error("Choose a location where you drive.", 403)
+        # A lost response can be retried even after a second driver completed the stop.
+        existing = con.execute("""SELECT created_by,location_id FROM delivery_log_paper_stops WHERE request_key=?
+            UNION ALL SELECT created_by,location_id FROM delivery_log_paper WHERE request_key=?""",
+            (key, "stop:" + key)).fetchone()
+        if existing:
+            if existing["created_by"] != driver["id"] or existing["location_id"] != location:
+                return error("Reopen the delivery form and try again.", 409)
+        else:
+            con.execute("""INSERT INTO delivery_log_paper_stops
+                (request_key,location_id,created_by,delivery_day,scheduled_time,destination,address,ticket_reference)
+                VALUES (?,?,?,?,?,?,?,?)""", (key, location, driver["id"], fields["delivery_day"],
+                fields["delivery_time"], fields["destination"], fields["address"], fields["ticket_reference"]))
+            pos.audit(con, "delivery_log_paper_stops", key, "schedule", None, fields["delivery_day"],
+                      actor=f"staff:{driver['id']}:delivery-log")
+    return {"ok": True, "paper_stop_id": key}
+
+
+def complete_paper(pos, digest, key, data):
+    if not authenticated_driver(pos, digest):
+        return error("Enter your delivery code again.", 401)
+    if not re.fullmatch(r"[a-f0-9]{32}", key):
+        return error("Paper ticket not found.", 404)
+    try:
+        expected = parse_day(data.get("date"))
+        fields = completion_fields(data) | proof_changes(data)
+    except ValueError as exc:
+        return error(str(exc))
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        driver = driver_session(con, digest)
+        if not driver:
+            return error("Enter your delivery code again.", 401)
+        locations = {row["id"] for row in driver_locations(con, driver["id"])}
+        stop = con.execute("SELECT * FROM delivery_log_paper_stops WHERE request_key=?", (key,)).fetchone()
+        if not stop:
+            done = con.execute("SELECT location_id FROM delivery_log_paper WHERE request_key=?", ("stop:" + key,)).fetchone()
+            if done and done["location_id"] in locations:
+                return {"ok": True, "already_delivered": True}
+        if not stop or stop["location_id"] not in locations:
+            return error("Paper ticket not found.", 404)
+        if expected != stop["delivery_day"]:
+            return error("Refresh the list and check the delivery date.", 409)
+        now = datetime.now(ZoneInfo(staff.location_time_zone(con, stop["location_id"])))
+        if expected > now.date().isoformat():
+            return error("This paper ticket is scheduled for a future date.", 409)
+        if required := check_delivery_location(con, driver["id"], digest, data):
+            return required
+        fields.update({name: stop[name] for name in ("location_id", "created_by", "delivery_day",
+                                                     "ticket_reference", "destination", "address")})
+        fields.update(driver_id=driver["id"], request_key="stop:" + key, recorded_at=pos.now_iso(),
+                      delivery_time=now.strftime("%H:%M") if expected == now.date().isoformat() else None)
+        result = record_paper(pos, con, fields, f"staff:{driver['id']}:delivery-log", data.get("without_location") is not True)
+        con.execute("DELETE FROM delivery_log_paper_stops WHERE request_key=?", (key,))
+        return result
+
+
+def pending_paper_stops(con, day, locations):
+    if not locations:
+        return []
+    slots = ",".join("?" for _ in locations)
+    return [dict(row) for row in con.execute(f"""SELECT p.request_key AS paper_stop_id, p.ticket_reference,
+        p.destination AS recipient, p.address, p.scheduled_time, p.delivery_day AS delivery_date,
+        p.location_id, l.name AS location_name, 'pending' AS outcome, NULL AS entity_id
+        FROM delivery_log_paper_stops p JOIN locations l ON l.id=p.location_id
+        WHERE p.delivery_day=? AND p.location_id IN ({slots}) ORDER BY p.scheduled_time IS NULL,p.scheduled_time,p.rowid""",
+        (day, *locations))]
 
 
 def valid_driver(con, driver_id):
@@ -925,7 +1025,8 @@ def install(pos):
             stops, zones = driver_stops(con, pos, driver["id"], day=day)
             rows = [stop_view(row, zones[row["location_id"]], driver["id"]) for row in stops]
             locations = driver_locations(con, driver["id"])
-            paper = paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones)
+            paper = pending_paper_stops(con, day, zones)
+            paper.extend(paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones))
             routes, rows, notices, other_day, lists = dispatch.driver_view(con, pos, driver["id"], day, rows, locations)
             origins = {loc: pos.directions_origin(con, loc) for loc in {row["location_id"] for row in rows}}
             for row in rows:
@@ -945,6 +1046,20 @@ def install(pos):
         if not digest:
             return error("Enter your delivery code again.", 401)
         return await run_in_threadpool(save_delivery, pos, digest, eid, await json_object(request, MAX_BODY))
+
+    @app.post(ROOT + "/api/paper-stops")
+    async def schedule_paper_stop(request: Request):
+        digest = session_digest(request)
+        if not digest:
+            return error("Enter your delivery code again.", 401)
+        return await run_in_threadpool(schedule_paper, pos, digest, await json_object(request))
+
+    @app.post(ROOT + "/api/paper-stops/{key}/delivered")
+    async def deliver_paper_stop(key: str, request: Request):
+        digest = session_digest(request)
+        if not digest:
+            return error("Enter your delivery code again.", 401)
+        return await run_in_threadpool(complete_paper, pos, digest, key, await json_object(request, MAX_BODY))
 
     @app.post(ROOT + "/api/paper")
     async def delivery_log_paper(request: Request):

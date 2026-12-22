@@ -34,6 +34,11 @@ async function renderStoreList(panel,day,shop,previous={}) {
   const find = selector => target.querySelector(selector);
   const all = selector => [...target.querySelectorAll(selector)];
   const rows = new Map(data.rows.map(row => [row.id,row]));
+  const paper = data.paper || [];
+  const pendingPaper = paper.filter(stop=>stop.outcome!=="delivered").length;
+  const paperLabel = stop => `<b>Paper ticket ${esc(stop.ticket_reference || "")}</b> ${esc(stop.recipient)}
+    <div>${esc(stop.address || "")}</div>`;
+  const paperStatus = stop => stop.outcome === "delivered" ? "Delivered" : "Pending delivery";
   const routes = new Map(data.routes.map(route => [route.id,route]));
   const sharedLists = data.routes.filter(r => r.state === "shared" && r.day === day);
   const drafts = data.routes.filter(r => r.state === "draft" && r.day === day);
@@ -112,7 +117,8 @@ async function renderStoreList(panel,day,shop,previous={}) {
       <span class="dispatch-mark is-waiting">● ${due.length-readyCount} not ready</span>
       <span class="dispatch-mark is-ready">● ${readyCount} ready to go</span>
       <span>${data.rows.filter(x=>x.day===day && !x.done && x.status==="out for delivery").length} out for delivery</span>
-      <span>${data.rows.filter(x=>x.day===day && x.done).length} delivered</span>
+      ${pendingPaper ? `<span>${pendingPaper} pending paper ticket${pendingPaper===1?"":"s"}</span>` : ""}
+      <span>${data.rows.filter(x=>x.day===day && x.done).length + paper.length - pendingPaper} delivered</span>
     </div>
     ${data.notices.length ? `<section class="panel"><h3>Driver updates</h3>${data.notices.map(n=>`<p><strong>${esc(n.driver_name)} · ${n.acknowledged?"Acknowledged":"Waiting for acknowledgment"}</strong> · ${esc(n.message)}</p>`).join("")}</section>`:""}
     ${data.attempts.length ? `<section class="panel"><h3>Returned deliveries</h3>${data.attempts.map(a=>`<p>${esc(a.name)} · #${esc(rows.get(a.entity_id)?.ticket || a.entity_id)} · ${esc(a.reason)}</p>`).join("")}</section>`:""}
@@ -151,8 +157,10 @@ async function renderStoreList(panel,day,shop,previous={}) {
         <option value="">Master list only</option>${sharedLists.map(list=>`<option value="${list.id}" ${list.id===x.route?"selected":""}>${esc(list.name)}</option>`).join("")}</select>
         ${button("Apply","move_to_list",x.id)}</div>` : ""}</td>
       <td>${esc(label(x))} ${readyButton(x)}</td></tr>`;
-    }).join("")}</tbody></table></div>
-    ${data.rows.length?"":"<p>No deliveries for this date.</p>"}
+    }).join("")}${paper.map(x=>`<tr data-paper-stop><td></td><td>${paperLabel(x)}</td>
+      <td>${esc(day)} ${esc(x.scheduled_time || "")}</td><td>${esc(x.delivered_by || "Master list")}</td>
+      <td>${paperStatus(x)}</td></tr>`).join("")}</tbody></table></div>
+    ${data.rows.length || paper.length?"":"<p>No deliveries for this date.</p>"}
     <details data-manual><summary>Build, split or combine lists manually</summary><div class="bar"><label>Move selected to <select data-target><option value="">New draft route</option>
       ${drafts.map(r=>`<option value="${r.id}">${esc(r.name)}</option>`).join("")}</select></label>
       <label>Route name <input maxlength="70" data-name value="Route ${data.routes.length+1}"></label>
@@ -173,7 +181,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
   const count=()=>{find("[data-count]").textContent=selected().length+" selected";};
   target.onchange=count;
   find("[data-filter]").oninput=e=>{
-    for(const tr of all("[data-ticket]")) tr.hidden=!tr.textContent.toLowerCase().includes(e.target.value.toLowerCase().trim());
+    for(const tr of all("[data-ticket], [data-paper-stop]")) tr.hidden=!tr.textContent.toLowerCase().includes(e.target.value.toLowerCase().trim());
   };
   find("[data-filter]").dispatchEvent(new Event("input"));
   for(const box of boxes()) box.checked=previous.ids?.includes(Number(box.value)) || false;
@@ -218,6 +226,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
         const sheet=document.createElement("section");
         sheet.dataset.printContext=data.origin || "";
         sheet.innerHTML=data.rows.map(x=>`<section>${ticket(x)} ${esc(x.day)} ${esc(timing(x))} · ${esc(routes.get(x.route)?.name || label(x))}</section>`).join("");
+        sheet.insertAdjacentHTML("beforeend",paper.map(x=>`<section>${paperLabel(x)} ${esc(x.scheduled_time || "")} · ${paperStatus(x)}</section>`).join(""));
         return terminalPrint.report(sheet,shop.name+" · Master Delivery List · "+day);
       }
       if(action==="print"){

@@ -34,7 +34,7 @@ CATEGORIES = {
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_item_recipes proposal_images proposal_payments
-                proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
+                proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper_stops delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
                 wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_sources storefront_reviews storefront_review_optouts storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_punch_locations time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy

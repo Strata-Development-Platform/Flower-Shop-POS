@@ -148,7 +148,7 @@ if __package__:
     from .fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from .fsn import TOKEN_SCHEMA
     from .dispatch import SCHEMA as DISPATCH_SCHEMA
-    from .delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
+    from .delivery_log import PAPER_SCHEMA, PAPER_STOP_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
     from .payroll import SCHEMA as PAYROLL_SCHEMA
@@ -159,7 +159,7 @@ else:
     from fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from fsn import TOKEN_SCHEMA
     from dispatch import SCHEMA as DISPATCH_SCHEMA
-    from delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
+    from delivery_log import PAPER_SCHEMA, PAPER_STOP_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
@@ -174,6 +174,7 @@ OPTIONAL["time_punch_locations"] = PUNCH_LOCATION_SCHEMA
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA
 OPTIONAL["delivery_log_paper"] = PAPER_SCHEMA
+OPTIONAL["delivery_log_paper_stops"] = PAPER_STOP_SCHEMA
 OPTIONAL["delivery_log_delivery_locations"] = POSITION_SCHEMA
 OPTIONAL["delivery_log_report_removals"] = REPORT_REMOVAL_SCHEMA
 OPTIONAL["fsn_orders"] = FSN_ORDERS_SCHEMA
