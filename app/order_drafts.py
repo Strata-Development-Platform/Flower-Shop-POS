@@ -82,8 +82,9 @@ def save(db,key,user,revision,payload,stamp):
                 return {"draft_id":key,"revision":row["revision"],"updated_at":row["updated_at"]}
             raise ValueError("This draft changed in another window. Reopen it from Draft Orders.")
         declined=db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status='declined'",(key,)).fetchone()
-        if declined:
-            # A confirmed decline cannot be submitted again under the old gateway key.
+        rejected=db.execute("SELECT 1 FROM gateway_checkout_history WHERE checkout_key=? AND rejected_at IS NOT NULL",(key,)).fetchone()
+        if declined or rejected:
+            # Both a confirmed decline and a fenced, unsent checkout require a fresh key.
             new_key=uuid.uuid4().hex
             db.execute("UPDATE order_intake_drafts SET deleted=1,payload='{}',revision=revision+1 WHERE draft_id=?",(key,))
             db.execute("INSERT INTO order_intake_drafts VALUES (?,?,?,?,?,?,0)",

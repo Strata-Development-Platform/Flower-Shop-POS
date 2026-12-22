@@ -954,7 +954,7 @@ async function renderCollection() {
             showPayment(result);
             loadAccount(customerId);
           } catch (error) {
-            if(error.declined){pendingPayment=null;review.replaceChildren();return;}
+            if(error.declined || error.notSent){pendingPayment=null;review.textContent=error.message;return;}
             if (!review.isConnected) return;
             review.querySelector("[data-payment-error]").textContent = error instanceof TypeError
               ? "Payment confirmation was unavailable. Retry Record payment to check the same transaction." : error.message;

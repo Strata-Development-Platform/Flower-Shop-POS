@@ -28,7 +28,7 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers cardpointe_test_accounts
                 addresses orders cardpointe_test_account_orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests order_intake_drafts gateway_payment_attempts gateway_card_display clover_card_display imported_order_cards stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts order_card_corrections receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests order_intake_drafts gateway_payment_attempts gateway_checkout_history gateway_card_display clover_card_display imported_order_cards stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts order_card_corrections receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
@@ -450,6 +450,9 @@ def restore(db, archive, manifest, categories, audit, actor):
             raise BackupError('Remove outstanding sandbox test orders before restoring records.')
         # Restoring older records cannot establish whether external funds moved.
         # Never overwrite existing production payment evidence through generic restore.
+        if table_columns(db, "gateway_checkout_history") and db.execute(
+                "SELECT 1 FROM gateway_checkout_history WHERE rejected_at IS NOT NULL OR interrupted_at IS NOT NULL LIMIT 1").fetchone():
+            raise BackupError("Existing gateway transactions require processor reconciliation before restoring records.")
         if table_columns(db, "gateway_payment_attempts") and db.execute(
                 "SELECT 1 FROM gateway_payment_attempts WHERE environment='production' OR status IN ('sending','uncertain','review') LIMIT 1").fetchone():
             raise BackupError("Existing gateway transactions require processor reconciliation before restoring records.")

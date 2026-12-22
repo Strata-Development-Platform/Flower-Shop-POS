@@ -4349,7 +4349,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
       if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback, {emailReceipt});
     }
   } catch (err) {
-    if(err.declined)pendingCheckout=null;
+    if(err.declined || err.notSent)pendingCheckout=null;
     if (status.isConnected) {
       if (!showWireAddressError(err, status)) status.textContent = err.message;
       status.classList.add("err");
@@ -6416,7 +6416,7 @@ async function bindCardPointeReview(panel) {
         const button=document.createElement("button");button.type="button";button.textContent="Verify original payment";
         button.onclick=async()=>{button.disabled=true;try{
           const checked=await jpost(endpoint+"/"+encodeURIComponent(row.id)+"/inquire",{});
-          await refresh();status.textContent="Verified status: "+checked.status+". No additional charge sent.";
+          await refresh();reloadRegister();status.textContent="Verified status: "+checked.status+". No additional charge sent.";
         }catch(error){status.textContent=error.message;}finally{button.disabled=false;}};
         line.append(button);
       }
@@ -6454,7 +6454,8 @@ async function bindCardPointeReview(panel) {
     }
     if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';
   }
-  panel.querySelector("[data-reload]").onclick=()=>refresh().catch(e=>status.textContent=e.message);
+  const reloadRegister=bindTransactionRegister(panel,()=>refresh().catch(e=>status.textContent=e.message));
+  panel.querySelector("[data-reload]").onclick=()=>{reloadRegister();refresh().catch(e=>status.textContent=e.message);};
   const retention=panel.querySelector("[data-retention-review]"),retentionStatus=panel.querySelector("[data-retention-status]");
   retention.onclick=async()=>{
     const days=Number(panel.querySelector("[data-retention-days]").value);
@@ -6471,6 +6472,107 @@ async function bindCardPointeReview(panel) {
     }catch(error){retentionStatus.textContent=error.message;}finally{retention.disabled=false;}
   };
   try{await refresh();}catch(e){status.textContent=e.message;}
+}
+
+function bindTransactionRegister(panel, refreshReview) {
+  const box=document.createElement("details");
+  box.className="panel";
+  box.innerHTML=`<summary><strong>CardPointe transaction register</strong></summary>
+    <p class="sub">Production activity recorded by this POS, including declined payments, refunds and voids. Check CardPointe if a payment is missing. A quote alone does not confirm the outcome.</p>
+    <form class="bar" autocomplete="off">
+      <label>Reference or order <input type="search" name="reference" maxlength="128" placeholder="Checkout, processor or order"></label>
+      <label>Amount ($) <input type="number" name="amount" min="0" max="9999999.99" step="0.01" placeholder="0.00"></label>
+      <label>Business date <input type="date" name="day"></label>
+      <label>Employee <input type="search" name="employee" maxlength="128" placeholder="Name or ID"></label>
+      <label>Outcome <select name="status">
+        <option value="">All activity</option><option value="attention">Needs attention</option>
+        <option value="interrupted">Interrupted, including recovered</option>
+        <option value="posted">Posted</option><option value="approved">Approved, awaiting posting</option>
+        <option value="declined">Declined</option><option value="not_sent">Stopped before authorization</option>
+        <option value="quoted">Quote only</option><option value="pending">Reserved</option>
+        <option value="sending">Sending</option><option value="uncertain">Uncertain</option>
+        <option value="review">Review</option><option value="verified">Reversal verified</option>
+      </select></label>
+      <button type="submit">Search register</button><button type="reset">Clear filters</button>
+    </form>
+    <p role="status"></p><div class="table-scroll"></div>
+    <div class="bar"><button type="button" data-back disabled>Previous</button>
+      <span data-page></span><button type="button" data-next disabled>Next</button></div>`;
+  panel.querySelector("h3").after(box);
+  const form=box.querySelector("form"), output=box.querySelector(".table-scroll"), message=box.querySelector('[role="status"]');
+  const back=box.querySelector("[data-back]"), next=box.querySelector("[data-next]"), label=box.querySelector("[data-page]");
+  const outcomes={approved:"Approved · recover checkout",posted:"Posted",sending:"Sending",uncertain:"Uncertain",
+    pending:"Reserved",review:"Needs review",declined:"Declined",verified:"Verified · not posted",
+    not_sent:"Stopped before authorization",quoted:"Quote only · no attempt recorded"};
+  let page=1, filters="", sequence=0;
+  function render(row,tbody){
+    const tr=tbody.insertRow();
+    const cell=value=>{const td=tr.insertCell();td.textContent=value;return td;};
+    const channel={order:"Take Order",register:"Retail Register",collection:"House account"}[row.channel] || row.channel;
+    cell(row.time);
+    cell(channel+" · "+row.operation);
+    cell(money(row.amount_cents/100));
+    const outcome=cell(outcomes[row.status] || row.status);
+    if(row.interrupted_at && ["posted","declined","approved"].includes(row.status))
+      outcome.append(document.createElement("br"),"Previously interrupted");
+    cell([row.employee || "ID "+row.actor,row.location,row.register_name].filter(Boolean).join(" · "));
+    const refs=cell(row.reference);
+    refs.style.overflowWrap="anywhere";
+    const details=document.createElement("details");
+    details.innerHTML="<summary>Processor details</summary>";
+    for(const [name,value] of [["Original checkout",row.reference!==row.checkout_key && row.checkout_key],
+      ["Original processor order ID",row.attempt_id],["Refund order ID",row.operation==="refund" && row.id],
+      ["Retrieval reference",row.retrieval_ref],
+      ["Original ledger",row.ledger_key],["Updated",row.updated]]){
+      if(!value)continue;
+      const line=document.createElement("div");line.textContent=name+" · "+value;details.append(line);
+    }
+    refs.append(details);
+    const actions=cell("");
+    if(row.entity_id && row.order_number){
+      const open=document.createElement("button");open.type="button";open.textContent="Order #"+row.order_number;
+      open.onclick=()=>openOrder(row.entity_id);actions.append(open);
+    }
+    if(row.operation==="payment" && ["sending","uncertain","review"].includes(row.status)){
+      const verify=document.createElement("button");verify.type="button";verify.textContent="Verify original payment";
+      verify.onclick=async()=>{
+        const current=sequence;
+        verify.disabled=true;
+        message.textContent="Checking the original payment without sending a charge…";
+        try{
+          const result=await jpost("/api/settings/cardpointe/production/review/"+encodeURIComponent(row.id)+"/inquire",{});
+          if(current===sequence)await load(page,"Inquiry for "+row.reference+" · "+(outcomes[result.status]||result.status)+". No new charge sent. ");
+          await refreshReview();
+        }catch(error){if(current===sequence)message.textContent=error.message;}
+        finally{verify.disabled=false;}
+      };
+      actions.append(verify);
+    }
+  }
+  async function load(number, notice=""){
+    const current=++sequence;
+    back.disabled=next.disabled=true;
+    output.replaceChildren();label.textContent="";message.textContent=notice+"Loading activity…";
+    try{
+      const report=await jget("/api/settings/cardpointe/production/register?page="+number+"&"+filters);
+      if(current!==sequence)return;
+      page=report.page;
+      message.textContent=notice+(report.rows.length?"Activity shown in "+report.zone+".":"No matching POS records. Confirm missing payments with CardPointe before collecting again.");
+      if(report.rows.length){
+        const table=document.createElement("table");table.className="grid";table.style.minWidth="62rem";
+        table.innerHTML="<thead><tr><th>Time</th><th>Source</th><th>Amount</th><th>Outcome</th><th>Employee / register</th><th>Reference</th><th>Review</th></tr></thead>";
+        const tbody=table.createTBody();
+        report.rows.forEach(row=>render(row,tbody));
+        output.append(table);
+      }
+      label.textContent="Page "+page;back.disabled=page<=1;next.disabled=!report.more;
+    }catch(error){if(current===sequence)message.textContent=notice+error.message;}
+  }
+  form.onsubmit=event=>{event.preventDefault();filters=new URLSearchParams(new FormData(form)).toString();load(1);};
+  form.onreset=()=>{filters="";load(1);};
+  back.onclick=()=>load(page-1);next.onclick=()=>load(page+1);
+  box.ontoggle=()=>{if(box.open)load(page);};
+  return ()=>{if(box.open)load(page);};
 }
 
 async function bindCardPointeTerminal(panel,environment="uat") {

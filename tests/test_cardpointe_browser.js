@@ -1344,3 +1344,86 @@ test('refund dialog requests an approver unless the current user has store refun
     assert.equal(markup.includes('name="admin_username"'),needsApproval);
   }
 });
+
+test('lost CardPointe responses get one bounded verification and never a second authorization', options, async t=>{
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog',d=>d.accept());
+  for(const scenario of ['approved','terminal','posted','declined','not_sent','missing','mismatch','review','post_failed']){
+    await page.evaluate(scenario=>{
+      sessionStorage.clear();
+      const key='synthetic-register-001';
+      window.calls=[];
+      window.POSCardPointeTokenizer={mount:(_node,_site,ready)=>{
+        ready({token:'9000000000000000',expiry:'0129'});return ()=>{};
+      }};
+      const evidence=status=>({checkout_key:key,amount_cents:9398,status});
+      const api={
+        get:async url=>{
+          if(url.includes('/context'))return {enabled:true,site:'example',terminal_enabled:true,unresolved:[]};
+          if(!calls.length || scenario==='missing')throw Object.assign(Error('missing'),{status:404});
+          if(scenario==='mismatch')return {...evidence('approved'),amount_cents:100};
+          return evidence(['posted','not_sent'].includes(scenario)?scenario:'uncertain');
+        },
+        post:async(url,body)=>{
+          if(url==='/preflight')return {ok:true,...evidence('quoted')};
+          calls.push({url,body:structuredClone(body)});
+          if(calls.length===1)throw Error('lost response');
+          if(url.includes('/recovery/'))return evidence(['terminal','post_failed'].includes(scenario)?'approved':scenario);
+          if(scenario==='post_failed')throw Error('lost receipt');
+          return {ok:true,entity_id:7};
+        }
+      };
+      window.outcome=POSCardPointeProduction.checkout({request_key:key},api,{preflight:'/preflight',submit:'/submit'})
+        .catch(error=>({message:error.message}));
+    },scenario);
+    await page.locator(scenario==='terminal'?'[data-terminal]':'[data-pay]').click();
+    const unknown=['missing','mismatch','review','post_failed'].includes(scenario);
+    if(unknown)await page.getByText('Close and keep reference').click();
+    const r=await page.evaluate(async()=>({result:await outcome,calls,key:sessionStorage.getItem('pos-cardpointe-unresolved-reference')}));
+    assert.equal(r.calls.filter(c=>c.body.token || c.url.includes('?terminal')).length,1,scenario);
+    assert.equal(r.calls.filter(c=>c.url.includes('/recovery/')).length,
+      ['missing','mismatch','posted','not_sent'].includes(scenario)?0:1,scenario);
+    assert.equal(Boolean(r.key),unknown,scenario);
+    if(unknown){
+      assert.match(r.result.message,/Do not collect another/);
+      if(scenario==='post_failed')assert.match(r.result.message,/approved/);
+    }else if(scenario==='declined')assert.match(r.result.message,/Card declined/);
+    else if(scenario==='not_sent')assert.match(r.result.message,/before sending a charge/);
+    else{
+      assert.equal(r.result.result.entity_id,7);
+      assert.equal(r.calls.at(-1).url,'/submit');
+      assert.deepEqual(r.calls.at(-1).body,{checkout:{request_key:'synthetic-register-001'},token:null,expiry:null});
+    }
+  }
+});
+
+test('transaction register loads on demand, supports lookup and only inquires on the selected payment',options,async t=>{
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('async function bindCardPointeReview('),end=source.indexOf('\nasync function bindCardPointeTerminal(',start);
+  await page.evaluate(async code=>{
+    window.calls=[];window.money=x=>String(x);
+    window.jget=async url=>{
+      calls.push(url);
+      if(url.endsWith('/review'))return {attempts:[],refunds:[],recent_posted:[]};
+      return {page:1,zone:'America/New_York',rows:[{operation:'payment',channel:'order',id:'attempt1',reference:'checkout1',
+        attempt_id:'attempt1',checkout_key:'checkout1',status:'uncertain',amount_cents:9398,employee:'<img src=x>',time:'11:45 AM'}]};
+    };
+    window.jpost=async(url,body)=>{calls.push({url,body});return {status:'approved'};};
+    (0,eval)(code);await bindCardPointeReview(document.querySelector('#mount'));
+  },source.slice(start,end));
+  assert.equal(await page.evaluate(()=>calls.length),1);
+  await page.getByText('CardPointe transaction register').click();
+  await page.getByLabel('Reference or order').fill('checkout1');
+  await page.getByLabel('Amount ($)').fill('93.98');
+  await page.getByLabel('Business date').fill('2026-12-22');
+  await page.getByLabel('Employee').fill('Cashier');
+  await page.getByText('Search register').click();
+  await page.locator('tbody').getByText('Verify original payment').click();
+  await page.getByText(/Inquiry for checkout1/).waitFor();
+  const calls=await page.evaluate(()=>window.calls);
+  assert.ok(calls.some(c=>typeof c==='string' && c.includes('reference=checkout1&amount=93.98&day=2026-12-22&employee=Cashier')));
+  assert.deepEqual(calls.filter(x=>x.url),[{url:'/api/settings/cardpointe/production/review/attempt1/inquire',body:{}}]);
+  assert.equal(await page.locator('img').count(),0);
+});

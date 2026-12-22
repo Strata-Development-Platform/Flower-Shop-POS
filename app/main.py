@@ -43,7 +43,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import clover_cloud, order_notifications, split_payments, payment_requests
-    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
+    from . import cardpointe_register, cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -96,7 +96,7 @@ else:
     import payment_types
     import payment_receipts
     import clover_cloud
-    import gateway_checkout, gateway_attempts, cardpointe_execution
+    import cardpointe_register, gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings, cardpointe_sandbox_cleanup, cardpointe_test_accounts
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
@@ -2941,6 +2941,39 @@ async def production_payment_context(request: Request,scope: str=''):
         headers={"Cache-Control":"no-store"})
 
 
+def remember_production_quote(result, kind):
+    if isinstance(result, Response):
+        return result
+    try:
+        with closing(get_rw()) as db:
+            cardpointe_register.quote(db, staff.CURRENT.get(), kind, result)
+        return result
+    except (ValueError, sqlite3.Error, OSError):
+        return JSONResponse({"error":"Cannot save the checkout reference. Review the original payment before continuing."}, 409)
+
+
+def record_production_failure(result, body, kind):
+    # Never infer failure from a transport error, or close a reserved attempt.
+    if isinstance(result, Response) and 400 <= result.status_code < 500 and isinstance(body, dict):
+        try:
+            with closing(get_rw()) as db:
+                cardpointe_register.reject_before_reservation(db, staff.CURRENT.get(), body.get("request_key"), kind)
+        except (ValueError, sqlite3.Error, OSError):
+            # The original error and the cashier's unresolved reference must survive.
+            pass
+    return result
+
+
+def reconcile_production_payment(db, gateway, row):
+    # Both admin inquiry and cashier recovery hold the processor lock.
+    row = gateway_attempts.recover_interrupted_sender(db, row["id"])
+    row = cardpointe_execution.reconcile(db, gateway, row["id"], environment="production")
+    if row["status"] == "declined":
+        with gateway_attempts.transaction(db):
+            inventory_reservations.release_declined_payment(db, row["checkout_key"])
+    return row
+
+
 def production_recovery_lookup(checkout_key,u,*,reconcile=False):
     if DEMO_MODE or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",checkout_key):
         return JSONResponse({"error":"Payment reference not found."},404)
@@ -2950,6 +2983,10 @@ def production_recovery_lookup(checkout_key,u,*,reconcile=False):
                 rows=db.execute("""SELECT id FROM gateway_payment_attempts
                     WHERE provider='cardpointe' AND environment='production' AND checkout_key=? AND actor=?""",
                     (checkout_key,str(u.id))).fetchall()
+                if not rows:
+                    rejected = cardpointe_register.rejected(db, u, checkout_key)
+                    if rejected:
+                        return JSONResponse(rejected, headers={"Cache-Control":"no-store"})
                 if len(rows)!=1:
                     return JSONResponse({"error":"Payment reference not found."},404)
                 row=gateway_attempts.get(db,rows[0][0])
@@ -2965,8 +3002,7 @@ def production_recovery_lookup(checkout_key,u,*,reconcile=False):
                     gateway=production_gateway()
                     if gateway.merchant_id!=row["merchant"]:
                         raise ValueError("Merchant configuration does not match the payment.")
-                    row=gateway_attempts.recover_interrupted_sender(db,row["id"])
-                    row=cardpointe_execution.reconcile(db,gateway,row["id"],environment="production")
+                    row = reconcile_production_payment(db, gateway, row)
                 return JSONResponse({k:row[k] for k in ("id","checkout_key","status","amount_cents","ledger_key","updated_at")},
                     headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
@@ -3012,6 +3048,25 @@ async def production_payment_recovery_draft(request: Request,checkout_key: str):
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
     except (LookupError,ValueError,sqlite3.Error,OSError):
         return JSONResponse({"error":"Recovery draft not found or could not be verified."},404,headers={"Cache-Control":"no-store"})
+
+
+@app.get("/api/settings/cardpointe/production/register")
+async def production_transaction_register(request: Request, reference: str = "", employee: str = "",
+                                          amount: str = "", day: str = "", status: str = "", page: int = 1):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme != "https":
+        return JSONResponse({"error": "HTTPS required."}, 403)
+    location = staff.CURRENT.get().location
+
+    def load():
+        with closing(get_db()) as db:
+            return cardpointe_register.report(db, staff.location_time_zone(db, location),
+                reference=reference, employee=employee, amount=amount, day=day, status=status, page=page)
+    try:
+        return JSONResponse(await run_in_threadpool(load), headers={"Cache-Control":"no-store"})
+    except ValueError as exc:
+        return JSONResponse({"error":str(exc)}, 400)
 
 
 @app.get("/api/settings/cardpointe/production/review")
@@ -3064,8 +3119,7 @@ def admin_production_inquire(attempt_id):
                             or cardpointe_storefront_attempt_allowed(db,row['id'])
                             or cardpointe_pos_attempt_allowed(db,row['id'])):
                         raise ValueError('The original payment identity is unavailable for reconciliation.')
-                    row=gateway_attempts.recover_interrupted_sender(db,row["id"])
-                    row=cardpointe_execution.reconcile(db,gateway,row["id"],environment="production")
+                    row = reconcile_production_payment(db, gateway, row)
                 return JSONResponse({k:row[k] for k in ("id","checkout_key","status","amount_cents","ledger_key","updated_at")},
                     headers={"Cache-Control":"no-store"})
     except LookupError:
@@ -3187,7 +3241,8 @@ async def production_order_preflight(request: Request):
         return denied
     if denied:=production_payment_guard(request,"sell",pos_checkout=True):
         return denied
-    return await create_order_body(request,await json_object(request,STANDARD_JSON_LIMIT),gateway_preflight=True)
+    result = await create_order_body(request,await json_object(request,STANDARD_JSON_LIMIT),gateway_preflight=True)
+    return await run_in_threadpool(remember_production_quote, result, "order")
 
 
 @app.post("/api/orders/cardpointe/production/submit")
@@ -3196,11 +3251,14 @@ async def production_order_payment(request: Request):
         return denied
     if denied:=production_payment_guard(request,"sell",pos_checkout=True,require_enabled=False):
         return denied
+    payload = await json_object(request,STANDARD_JSON_LIMIT)
     try:
-        body,token,expiry=production_payment_payload(await json_object(request,STANDARD_JSON_LIMIT))
+        body,token,expiry=production_payment_payload(payload)
     except ValueError as exc:
-        return JSONResponse({"error":str(exc)},400)
-    return await production_order_submit(request,body,token,expiry)
+        return await run_in_threadpool(record_production_failure, JSONResponse({"error":str(exc)},400),
+                                       payload.get("checkout"), "order")
+    result = await production_order_submit(request,body,token,expiry)
+    return await run_in_threadpool(record_production_failure, result, body, "order")
 
 
 @app.post("/api/orders/cardpointe/preflight")

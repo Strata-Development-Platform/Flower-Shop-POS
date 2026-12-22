@@ -27,6 +27,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_payment_attempts (
     CHECK((status='posted') = (ledger_key IS NOT NULL)),
     UNIQUE(provider,merchant,environment,retrieval_ref)
 )"""
+HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_checkout_history (
+    checkout_key TEXT PRIMARY KEY, actor TEXT NOT NULL, location_id INTEGER, register_id INTEGER,
+    kind TEXT, amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+    created_at TEXT NOT NULL, rejected_at TEXT, interrupted_at TEXT
+)"""
 ACTIVE_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active
 ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'"""
 STAFF_PENDING_INDEX = """CREATE INDEX IF NOT EXISTS gateway_staff_pending
@@ -40,6 +45,8 @@ class StaffPaymentUnresolved(ValueError):
 
 def initialize(db):
     db.execute(SCHEMA)
+    db.execute(HISTORY_SCHEMA)
+    db.execute("CREATE INDEX IF NOT EXISTS gateway_checkout_lookup ON gateway_payment_attempts(checkout_key)")
     card_display.initialize(db)
     db.execute(ACTIVE_INDEX)
     db.execute(STAFF_PENDING_INDEX)
@@ -99,6 +106,14 @@ def claim(db, attempt_id):
         return db.execute("""UPDATE gateway_payment_attempts SET status='sending',updated_at=?
             WHERE id=? AND status='pending'""", (now(),attempt_id)).rowcount == 1
 
+def remember_interruption(db, row):
+    if row["environment"] == "production" and row["provider"] == "cardpointe":
+        db.execute("""INSERT INTO gateway_checkout_history
+            (checkout_key,actor,amount_cents,created_at,interrupted_at) VALUES(?,?,?,?,?)
+            ON CONFLICT(checkout_key) DO UPDATE SET interrupted_at=excluded.interrupted_at""",
+            (row["checkout_key"], row["actor"], row["amount_cents"], row["created_at"], now()))
+
+
 def record(db, attempt_id, *, status, retrieval_ref=None, card=None):
     """Trusted provider adapter supplies normalized, verified evidence only.
     No raw responses, tokens, card numbers or credentials are accepted.
@@ -119,6 +134,8 @@ def record(db, attempt_id, *, status, retrieval_ref=None, card=None):
             raise ValueError("Conflicting retrieval reference.")
         db.execute("""UPDATE gateway_payment_attempts SET status=?, retrieval_ref=COALESCE(?,retrieval_ref),
                    updated_at=? WHERE id=?""",(status,retrieval_ref,now(),attempt_id))
+        if status in ("uncertain", "review"):
+            remember_interruption(db, row)
         if status == "approved":
             card_display.save(db, attempt_id, card)
         return get(db,attempt_id)
@@ -226,6 +243,9 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
                 if other:
                     raise StaffPaymentUnresolved(other["reference"])
             return row
+        if db.execute("SELECT 1 FROM gateway_checkout_history WHERE checkout_key=? AND rejected_at IS NOT NULL",
+                      (checkout_key,)).fetchone():
+            raise ValueError("This payment reference was closed before submission.")
         if staff_guard and (prior:=unresolved_staff(db,actor)):
             raise StaffPaymentUnresolved(prior[0]["reference"])
         for table in ("checkout_requests","account_collection_requests"):
@@ -248,6 +268,7 @@ def recover_interrupted_sender(db, attempt_id):
     with transaction(db):
         row=get(db,attempt_id)
         if row["status"]=="sending":
+            remember_interruption(db, row)
             db.execute("UPDATE gateway_payment_attempts SET status='uncertain',updated_at=? WHERE id=?",
                 (now(),attempt_id))
         return get(db,attempt_id)

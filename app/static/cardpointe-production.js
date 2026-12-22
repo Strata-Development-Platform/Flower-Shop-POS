@@ -14,6 +14,11 @@
     return error;
   }
   function declined(){const error=new Error("Card declined. Start a new reviewed checkout.");error.declined=true;return error;}
+  function notSent(key){
+    const error=new Error("The POS stopped this checkout before sending a charge. Review the order and start a new payment. Reference: "+key+".");
+    error.notSent=true;
+    return error;
+  }
   function checkoutKind(routes){
     return routes.submit==="/api/orders/cardpointe/production/submit"?"order":
       routes.submit==="/api/register/cardpointe/production/submit"?"register":"collection";
@@ -53,7 +58,7 @@
       if(prior){
         let evidence;
         try{evidence=await api.get(recoveryUrl(prior));}catch(_){throw unresolved("A prior card payment remains unresolved.",prior);}
-        if(["posted","declined"].includes(evidence.status))clear(prior);
+        if(["posted","declined","not_sent"].includes(evidence.status))clear(prior);
         else throw unresolved("Integrated payments are disabled but a prior payment remains unresolved.",prior);
       }
       return {offline:true};
@@ -65,7 +70,7 @@
       let evidence;
       try{evidence=await api.get(recoveryUrl(previous));}
       catch(_){throw unresolved("A prior payment could not be verified.",previous);}
-      if(evidence.status==="declined")clear(previous);
+      if(["declined","not_sent"].includes(evidence.status))clear(previous);
       else if(["pending","sending","review","uncertain","approved","posted"].includes(evidence.status)){
         let restored=null;
         {
@@ -97,6 +102,7 @@
     try{existing=await api.get(recoveryUrl(key));}
     catch(error){if(error.status!==404)throw unresolved("Payment status unavailable.",key);}
     if(existing){
+      if(existing.status==="not_sent"){clear(key);throw notSent(key);}
       if(existing.status==="declined"){clear(key);throw declined();}
       if(existing.status!=="pending"){
         remember(key);
@@ -133,6 +139,7 @@
       dialog.querySelector("[data-total]").textContent="Total to charge: "+(quote.amount_cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
       dialog.querySelector("[data-reference]").textContent="Payment reference: "+key;
       let token=null,destroy=null,busy=false,done=false,submitted=false;
+      let warning="Payment verification is incomplete. Ask an administrator to check the CardPointe transaction register.";
       const terminal=dialog.querySelector("[data-terminal]");
       terminal.hidden=!config.terminal_enabled;
       function finish(error,value){
@@ -143,8 +150,8 @@
         dialog.close();dialog.remove();
         if(error)reject(error);else resolve(value);
       }
-      dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});});
-      close.onclick=()=>{if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});};
+      dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)finish(submitted?unresolved(warning,key):null,{cancelled:true});});
+      close.onclick=()=>{if(!busy)finish(submitted?unresolved(warning,key):null,{cancelled:true});};
       async function submit(useTerminal){
         if(busy||submitted||(!useTerminal&&!token)|| (useTerminal&&!config.terminal_enabled))return;
         if(useTerminal&&!confirm("Send the displayed total to the assigned payment terminal?"))return;
@@ -166,10 +173,34 @@
             finish(unresolved("An earlier payment needs review; no new payment was sent.",prior));
             return;
           }
+          // One inquiry only. Never replay credentials or the terminal flag.
+          data.token="";data.expiry="";
+          status.textContent="Checking the original payment with CardPointe. Do not charge again.";
+          const matches=row=>row?.checkout_key===key && row.amount_cents===quote.amount_cents;
           let evidence;
-          try{evidence=await api.get(recoveryUrl(key));}catch(_){}
-          if(evidence?.status==="declined"){clear(key);finish(declined());}
-          else {status.textContent="Outcome not confirmed. Close and retry this same checkout to verify, never start a second charge.";close.textContent="Close and keep reference";}
+          try{
+            evidence=await api.get(recoveryUrl(key));
+            if(matches(evidence) && ["sending","uncertain","review"].includes(evidence.status))
+              evidence=await api.post(recoveryUrl(key),{});
+          }catch(_){evidence=null;}
+          if(matches(evidence)){
+            if(evidence.status==="not_sent"){clear(key);finish(notSent(key));return;}
+            if(evidence.status==="declined"){clear(key);finish(declined());return;}
+            if(["approved","posted"].includes(evidence.status)){
+              warning=evidence.status==="posted"
+                ?"Payment already recorded. Check the original receipt or recover the saved checkout."
+                :"CardPointe approved this payment. Recover the original checkout to finish recording it.";
+              status.textContent="Payment confirmed. Retrieving the original checkout without charging again…";
+              try{
+                const result=await api.post(routes.submit,{checkout:order,token:null,expiry:null});
+                if(result?.ok===true){clear(key);finish(null,{result});return;}
+              }catch(_){ /* Preserve the original reference for manual recovery. */ }
+            }else if(evidence.status==="pending"){
+              warning="The checkout is reserved. Recover the original checkout to check its status.";
+            }
+          }
+          status.textContent=warning+" Do not charge again.";
+          close.textContent="Close and keep reference";
         }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
       }
       pay.onclick=()=>submit(false);terminal.onclick=()=>submit(true);
@@ -213,6 +244,11 @@
       throw new Error("Multiple payment references require administrator review.");
     const key=pending()||entries[0]?.reference;
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("No saved checkout is available for this employee and register.");
+    if(pending()===key){
+      const state=await api.get(recoveryUrl(key));
+      if(state?.checkout_key===key && state.status==="not_sent"){clear(key);throw notSent(key);}
+      if(state?.checkout_key===key && state.status==="declined"){clear(key);throw declined();}
+    }
     const draft=await api.get(recoveryUrl(key)+"/draft");
     if(draft?.kind!==kind)throw new Error("The saved checkout belongs to a different screen. Recover it there.");
     if(kind==="collection" && draft.body?.customer_id!==String(customerId))throw new Error("The saved payment belongs to a different customer. Select the original customer.");

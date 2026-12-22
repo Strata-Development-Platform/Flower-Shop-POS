@@ -933,5 +933,134 @@ class PosCheckoutSandboxTests(PosCheckoutFixture):
         gateway.authorize.assert_called_once()
 
 
+class CardPointeRegisterTests(PosCheckoutFixture):
+    url = "/api/settings/cardpointe/production/register"
+
+    def rows(self, **params):
+        res = self.owner.get(self.url, params=params)
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.headers["cache-control"], "no-store")
+        return res.json()["rows"]
+
+    def test_register_is_admin_only_searchable_and_excludes_sensitive_details(self):
+        self.activate()
+        seller, _, _ = self.fixture.add_staff("register-cashier", [(1, "sales")])
+        self.post("/api/staff/register", {"register_id": 1}, client=seller)
+        self.assertEqual(seller.get(self.url).status_code, 403)
+        self.assertNotEqual(self.guest.get(self.url).status_code, 200)
+        body = self.cart(client=seller)
+        quote = self.post("/api/register/cardpointe/production/preflight", body, client=seller)
+        self.assertEqual(self.rows()[0]["status"], "quoted")
+        sale = self.submit(body, kind="register", client=seller)
+        self.assertEqual(sale.status_code, 200, sale.text)
+        attempt = self.attempt(body)
+        self.gateway.reset_mock()
+        amount = f"{quote['amount_cents']/100:.2f}"
+        rows = self.rows(employee="REGISTER-CASHIER", reference=body["request_key"], amount=amount)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["channel"], "register")
+        self.assertEqual(row["entity_id"], sale.json()["entity_id"])
+        self.assertEqual(row["status"], "posted")
+        self.assertEqual(row["attempt_id"], attempt["id"])
+        for ref in [attempt["retrieval_ref"], attempt["id"], row["order_number"]]:
+            self.assertEqual(self.rows(reference=ref), rows)
+        for private in (self.token, "context_hash", "merchant", "ciphertext", "password", "signature"):
+            self.assertNotIn(private, json.dumps(rows))
+        self.assertEqual(self.rows(employee="no-match"), [])
+        self.assertEqual(self.rows(amount="93.98"), [])
+        self.assertEqual(self.rows(reference="%"), [])
+        self.assertEqual(self.gateway.mock_calls, [])
+        for params in ({"day":"2026-02-30"}, {"amount":"1.235"}, {"page":0}, {"status":"unsafe"}):
+            self.assertEqual(self.owner.get(self.url, params=params).status_code, 400)
+
+    def test_rejected_checkout_is_closed_against_late_authorization(self):
+        self.activate()
+        body = self.order()
+        key = body["request_key"]
+        draft = {"fields":{}, "items":[], "customer_id":None, "tax_exempt":False,
+                 "tax_edited":False, "ack_edited":False, "delivery_fee_override":False}
+        self.owner.put("/api/order-drafts/"+key, json={"revision":0, "payload":draft}).raise_for_status()
+        body["order_draft_revision"] = 1
+        self.post("/api/orders/cardpointe/production/preflight", body)
+        path = "/api/cardpointe/production/recovery/" + key
+        self.assertEqual(self.owner.get(path).status_code, 404)
+        self.assertEqual(self.rows()[0]["status"], "quoted")
+        failed = self.submit({**body, "expected_payment_total":"0.01"})
+        self.assertGreaterEqual(failed.status_code, 400)
+        self.assertIsNone(self.attempt(body))
+        self.assertEqual(self.owner.get(path).json()["status"], "not_sent")
+        self.assertEqual(self.rows(status="not_sent")[0]["reference"], key)
+        self.assertEqual(self.submit(body).status_code, 409)
+        self.gateway.authorize.assert_not_called()
+        fresh = self.owner.put("/api/order-drafts/"+key, json={"revision":1, "payload":draft})
+        self.assertNotEqual(fresh.json()["draft_id"], key)
+
+    def test_interrupted_payment_and_reversal_remain_searchable_after_recovery(self):
+        self.activate()
+        body = self.order()
+        self.post("/api/orders/cardpointe/production/preflight", body)
+        original = self.gateway.authorize.side_effect
+
+        def timeout(**kwargs):
+            original(**kwargs)
+            raise self.main.cardpointe.GatewayUncertain("Simulated timeout")
+
+        self.gateway.authorize.side_effect = timeout
+        self.assertEqual(self.submit(body).status_code, 409)
+        row, = self.rows(status="attention")
+        self.assertEqual(row["status"], "uncertain")
+        self.assertTrue(row["interrupted_at"])
+        self.assertEqual(self.rows(status="not_sent"), [])
+        verified = self.post("/api/settings/cardpointe/production/review/"+row["id"]+"/inquire", {})
+        self.assertEqual(verified["status"], "approved")
+        sale = self.submit(body, token=False)
+        self.assertEqual(sale.status_code, 200, sale.text)
+        self.assertEqual(self.rows(status="interrupted")[0]["status"], "posted")
+        self.assertEqual(self.rows(status="attention"), [])
+        self.gateway.authorize.assert_called_once()
+        returned, refund = self.refund(sale.json())
+        self.assertEqual(returned.status_code, 200, returned.text)
+        reversal, payment = self.rows(reference=body["request_key"])
+        self.assertEqual(reversal["operation"], "void")
+        self.assertEqual(reversal["reference"], refund["request_key"])
+        self.assertEqual(reversal["attempt_id"], payment["id"])
+
+    def test_shop_day_pagination_declines_and_sandbox_isolation(self):
+        with closing(self.main.get_rw()) as db, db:
+            for i in range(27):
+                stamp = "2026-12-23T04:59:00+00:00"
+                db.execute("""INSERT INTO gateway_payment_attempts
+                    (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+                    VALUES (?,?,'cardpointe','123',?,9398,'1',?,'declined',?,?)""",
+                    (uuid4().hex,uuid4().hex,"uat" if i==0 else "production","a"*64,stamp,stamp))
+        first = self.rows(status="declined",day="2026-12-22",amount="93.98")
+        self.assertEqual(len(first), 25)
+        last, = self.rows(day="2026-12-22",page=2)
+        self.assertNotIn(last, first)
+        self.assertEqual(self.rows(day="2026-12-23"), [])
+
+    def test_verified_decline_releases_stock_without_another_authorization(self):
+        self.activate()
+        body = self.order()
+        original = self.gateway.authorize.side_effect
+
+        def timeout(**kwargs):
+            result = original(**kwargs)
+            self.transactions[result["retref"]].update(respstat="C", setlstat="Declined")
+            raise self.main.cardpointe.GatewayUncertain("Simulated timeout")
+
+        self.gateway.authorize.side_effect = timeout
+        self.assertEqual(self.submit(body).status_code, 409)
+        path = "/api/cardpointe/production/recovery/" + body["request_key"]
+        self.assertEqual(self.post(path, {})["status"], "declined")
+        self.assertEqual(self.rows(status="declined")[0]["reference"], body["request_key"])
+        self.gateway.authorize.assert_called_once()
+        with closing(self.main.get_db()) as db:
+            hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?",
+                              ("card:" + body["request_key"],)).fetchone()
+            self.assertEqual(hold[0], "released")
+
+
 if __name__ == "__main__":
     unittest.main()
