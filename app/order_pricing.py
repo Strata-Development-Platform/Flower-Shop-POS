@@ -54,6 +54,17 @@ def checkbox(value):
     raise ValueError("A toggle must be on or off.")
 
 
+def wire_service_fee_setting(value):
+    fee = _number(value, "Wire service fee")
+    try:
+        rounded = cents(fee)
+    except InvalidOperation:
+        raise ValueError("Wire service fee is too large.") from None
+    if rounded != fee:
+        raise ValueError("Wire service fee must be in whole cents.")
+    return format(rounded, "f")
+
+
 def configured_credit_fee_rate(settings):
     if str(settings.get("credit_card_fee_enabled", "0")).strip().lower() in TRUE_VALUES:
         return rate(settings.get("credit_card_fee_rate", "0"), "Credit-card fee", MAX_CREDIT_FEE_RATE, CENT)

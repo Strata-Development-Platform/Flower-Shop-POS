@@ -817,15 +817,38 @@ test("a pending full balance request ignores repeated checkout clicks and discar
   assert.equal(vm.runInContext("orderQuote.before_credit_fee", context), 35);
 });
 
+test("Checkout settings include a single POS wire fee and keep website fees separate", async () => {
+  const {context, view} = loadApp();
+  context.jget = async () => [
+    {key: "tax_rate", label: "Shop sales tax rate (%)", kind: "percent", value: "7"},
+    {key: "credit_card_fee_rate", label: "Credit-card fee (%)", kind: "percent", value: "3"},
+    {key: "wire_service_fee", label: "Wire service fee ($)", kind: "money", value: "8.50"},
+    {key: "storefront_wire_service_fee", label: "Website fee", kind: "money", value: "15.00"},
+  ];
+  context.pageHeading = title => `<h1>${title}</h1>`;
+  await context.show("settings");
+  const checkout = view.innerHTML.split('id="settings-checkout"')[1].split("</section>")[0];
+  assert.match(checkout, /data-key="tax_rate"/);
+  assert.match(checkout, /data-key="credit_card_fee_rate"/);
+  assert.match(checkout, /type="number" min="0" step="0.01" data-key="wire_service_fee" data-kind="money" value="8.50"/);
+  assert.doesNotMatch(checkout, /storefront_wire_service_fee/);
+  assert.equal(view.innerHTML.split('data-key="wire_service_fee"').length, 2);
+  assert.match(source, /id="f-delivery"[^>]*><\/label>\s*<label id="intake-wire-charge" class="intake-wide"/);
+});
+
 test("Wire-Out delivery and service fees are editable and FSN total includes product delivery and tax", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
     "#f-fulfillment": {value: "Wire Out"}, "#p-method": {value: "cash"}, "#p-amount": {value: ""},
     "#f-suffix": {value: "Wire Out"}, "#f-delivery": {value: "15", readOnly: true},
-    "#f-wireoutfee": {value: "9"}, "#f-tip": {value: "2"}, "#intake-wire-charge": {},
-    "#intake-delivery-charge": {}, "#delivery-charge-label": {}, "#wire-charge-help": {},
+    "#f-wireoutfee": {value: ""}, "#f-tip": {value: "2"}, "#intake-wire-charge": {},
+    "#intake-delivery-charge": {classList: {toggle() {}}}, "#delivery-charge-label": {}, "#wire-charge-help": {},
   }));
   context.document.querySelector = selector => nodes.get(selector) || null;
+  vm.runInContext('shopSettings = {wire_service_fee: "8.50", storefront_wire_service_fee: "15.00"}', context);
+  context.syncFulfillmentCharges("Wire Out");
+  assert.equal(context.orderPriceInputs().wire_out_fee, "8.50");
+  nodes.get("#f-wireoutfee").value = "9";
   context.syncFulfillmentCharges("Wire Out");
   assert.equal(nodes.get("#intake-delivery-charge").hidden, false);
   assert.equal(nodes.get("#intake-wire-charge").hidden, false);
@@ -837,6 +860,13 @@ test("Wire-Out delivery and service fees are editable and FSN total includes pro
   nodes.get("#f-fulfillment").value = "Pickup";
   context.syncFulfillmentCharges("Pickup");
   assert.equal(nodes.get("#f-delivery").value, "0");
+  assert.equal(context.orderPriceInputs().wire_out_fee, "0");
+  assert.equal(nodes.get("#intake-wire-charge").hidden, true);
+  nodes.get("#f-fulfillment").value = "Wire Out";
+  context.syncFulfillmentCharges("Wire Out");
+  assert.equal(context.orderPriceInputs().wire_out_fee, "9");
+  nodes.get("#f-wireoutfee").value = "0";
+  context.syncFulfillmentCharges("Wire Out");
   assert.equal(context.orderPriceInputs().wire_out_fee, "0");
 });
 

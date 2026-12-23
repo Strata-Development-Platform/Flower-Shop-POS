@@ -2985,14 +2985,14 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <label id="intake-wire-charge" class="intake-wide" hidden>Wire service fee
+          <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
         <label><span><input id="f-tax-exempt" type="checkbox"> Tax exempt</span></label>
         <label>Tax exemption ID <input id="f-tax-exempt-id" maxlength="254" disabled></label>
         <div class="intake-wide"><label for="f-order-discount">Discount</label>
           <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
           <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
           <small class="sub">Applied to merchandise after item discounts, before tax.</small></div>
-        <label id="intake-wire-charge" hidden>Wire service fee
-          <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
       </div>
       <p id="delivery-fee-status" class="sub" role="status" hidden></p>
       <button id="delivery-fee-reset" type="button" class="text-button" hidden>Use calculated delivery fee</button>
@@ -3234,17 +3234,7 @@ async function renderNewOrder() {
     $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
     taxPreview();
   };
-  let wireFeeInitialized = false;
-  $("#f-suffix").addEventListener("change", () => {
-    const v = $("#f-suffix").value || "";
-    const isWire = v.indexOf("Wire Out") >= 0;
-    const fee = parseFloat(shopSettings.live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount) || 0;
-    if (isWire && !wireFeeInitialized) {
-      $("#f-wireoutfee").value = fee ? String(fee) : "0";
-      wireFeeInitialized = true;
-    }
-    taxPreview();
-  });
+  suffix.addEventListener("change", taxPreview);
   $("#intake-destination").addEventListener("input", event => {
     if (intakeAddressFields.some(key => event.target.id === "f-address-" + key)) queueDeliveryMileage();
   });
@@ -3926,7 +3916,11 @@ function bindVenueShortcuts(addresses, selectVenue) {
 function syncFulfillmentCharges(mode) {
   const wire = mode === "Wire Out";
   $("#intake-wire-charge").hidden = !wire;
+  if (wire && $("#f-wireoutfee").value === "") {
+    $("#f-wireoutfee").value = shopSettings.wire_service_fee || "0.00";
+  }
   $("#intake-delivery-charge").hidden = mode !== "Delivery" && !wire;
+  $("#intake-delivery-charge").classList.toggle("intake-wide", wire);
   $("#delivery-charge-label").textContent = wire ? "Wire-Out delivery charge" : "Delivery charge";
   $("#wire-charge-help").hidden = !wire;
   $("#f-delivery").readOnly = false;
@@ -6304,7 +6298,7 @@ function bindReconciliation(target, data) {
 }
 
 /* ---------- settings ---------- */
-const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate", "tax_credit_card_fee"];
+const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate", "tax_credit_card_fee", "wire_service_fee"];
 const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
 const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
   "ticket_driver_size"];
@@ -6433,7 +6427,7 @@ function settingField(s) {
   }
   const limits = s.key === "credit_card_fee_rate" ? 'type="number" min="0" max="3" step="0.01"'
     : s.key === "tax_rate" ? 'type="number" min="0" max="100" step="any"'
-    : deliverySettingKeys.includes(s.key) ? 'type="number" min="0" step="0.01"'
+    : s.key === "wire_service_fee" || deliverySettingKeys.includes(s.key) ? 'type="number" min="0" step="0.01"'
     : s.min != null ? `type="number" min="${esc(s.min)}" max="${esc(s.max)}" step="1"` : "";
   return `<div class="bar"><label><span style="min-width:240px">${esc(s.label)}</span>
     <input ${limits} data-key="${esc(s.key)}" data-kind="${esc(s.kind)}" value="${esc(s.value)}"></label></div>`;
@@ -7780,8 +7774,9 @@ async function renderSettings() {
       <p class="sub" role="status">Loading designers…</p>
     </section></div>
     <div id="settings-checkout" data-settings-panel="checkout" hidden>
-    <section><h3>Sales tax and credit-card fees</h3>
+    <section><h3>Sales tax, credit-card fees and wire service fees</h3>
     ${fields(checkoutSettingKeys)}
+    <p class="sub">The wire service fee fills in on new POS Wire-Out orders. You can change it per order or enter $0 to waive it. Website orders use the Storefront Wire-Out policy.</p>
     <p class="sub">Use your processor-approved fee rate, up to 3%. Select Credit card after verifying the card type on the terminal. Turn off “Apply sales tax to credit-card fees” to keep the fee without tax on that fee. Changes apply to new payments; recorded transactions keep their original amounts.</p>
     <div class="bar"><button data-save-settings>Save checkout settings</button></div></section></div>
     <div id="settings-payment-types" data-settings-panel="payment-types" hidden>

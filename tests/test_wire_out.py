@@ -278,6 +278,44 @@ class WireOutTest(unittest.TestCase):
             db.execute("UPDATE orders SET tax=NULL WHERE entity_id=?", (eid,))
         self.action(eid, "/review", status=409)
 
+    def test_wire_service_fee_default_and_overrides(self):
+        def fee(path):
+            return next(row for row in self.pos.get(self.owner, path) if row["key"] == "wire_service_fee")
+
+        self.assertEqual(fee("/api/settings")["value"], "0.00")
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO settings(key,value,label) VALUES(?,?,?)",
+                       (self.main.IMPORTED_WIRE_FEE, "$6.50", "Imported wire fee"))
+        self.assertEqual(fee("/api/settings")["value"], "6.50")
+        self.assertEqual(fee("/api/settings?view=location")["value"], "6.50")
+        self.settings(wire_service_fee="0")
+        self.assertEqual(fee("/api/settings?view=location")["value"], "0.00")
+        self.settings(wire_service_fee="8.5", tax_rate="0", storefront_wire_service_fee="13.00")
+        self.assertEqual(fee("/api/settings")["value"], "8.50")
+        for bad in ("-1", "NaN", "1.005", "invalid", "1e80"):
+            self.pos.post(self.owner, "/api/settings", {"wire_service_fee": bad}, 400)
+        self.pos.post(self.owner, "/api/location/settings", {"wire_service_fee": "-1"}, 400)
+        self.pos.post(self.owner, "/api/location/settings", {"wire_service_fee": "7.25"})
+        self.assertEqual(fee("/api/settings?view=location")["value"], "7.25")
+
+        def quote(suffix, **changes):
+            data = {"items": [{"name": "Flowers", "price": "20"}], "payment_method": "cash",
+                    "delivery_charge": "0", "channel_suffix": suffix, **changes}
+            return self.pos.post(self.owner, "/api/orders/quote", data)["grand_total"]
+
+        self.assertEqual(quote("Wire Out"), 27.25)
+        self.pos.post(self.owner, "/api/location/settings", {"_inherit": ["wire_service_fee"]})
+        self.assertEqual(quote("Wire Out-HA"), 28.50)
+        self.assertEqual(quote("Wire Out", wire_out_fee="0"), 20)
+        self.assertEqual(quote("Wire Out", wire_out_fee="2.75"), 22.75)
+        for suffix in ("", "PU", "FSN-Web", "Web-Wire Out"):
+            self.assertEqual(quote(suffix), 20)
+        self.assertEqual(quote("Web-Wire Out", wire_out_fee="13"), 33)
+        order = self.checkout(wire_out_fee="3.50")
+        self.settings(wire_service_fee="11")
+        saved = self.pos.get(self.owner, f"/api/order/{order['entity_id']}")
+        self.assertEqual(saved["wire_out_fee"], 3.5)
+
     def test_wire_out_charge_validation_and_zero_delivery_and_tax(self):
         body = {"payment_method": "cash", "order_type": "Phone / Wire Out", "channel_suffix": "Wire Out",
                 "items": [{"name": "Flowers", "price": 20}]}
