@@ -134,3 +134,55 @@ class ProposalPricingTest(unittest.TestCase):
         self.assertEqual(self.detail()["grand_total"], 107)
         next_pid = self.pos.post(self.owner, "/api/proposals", {**draft, **self.detail()["contract"]})["entity_id"]
         self.assertNotIn("reviewed_pricing", self.pos.get(self.owner, f"/api/proposal/{next_pid}")["contract"])
+
+    def test_events_staff_edit_reviewed_fees_without_reentering_total_or_tax(self):
+        self.assertNotIn("fee_editor", self.detail())
+        self.post("/pricing", self.review())
+        designer, _, _ = self.pos.add_staff("fee-designer", [(1,"events")])
+        before=self.pos.get(designer,self.api)
+        charges=[{"label":"Delivery and Setup","amount_cents":2500},{"label":"Repurposing","amount_cents":1550}]
+        change={"fee_revision":before["fee_editor"]["revision"],"service_fees":charges}
+        for extra in ({"total_paid_amount":0},{"tax_amount":0},{"service_fees":[{"label":"bad","amount_cents":-5}]}):
+            self.assertEqual(designer.put(self.api,json={**change,**extra}).status_code,400)
+        saved=designer.put(self.api,json=change)
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(designer.put(self.api,json=change).status_code,409)
+        after=self.detail()
+        self.assertEqual((after["grand_total"],after["tax_amount"],after["total_paid_amount"]),(131.98,5.98,40))
+        self.assertEqual(after["fee_editor"]["charges"],charges)
+        pdf=self.owner.get("/print/proposal/77/contract?format=pdf")
+        self.assertEqual(pdf.status_code,200)
+        text=" ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+        for value in ("Delivery and Setup","Repurposing","$25.00","$15.50","$131.98","$91.98"):
+            self.assertIn(value,text)
+        self.post(f"/items/{self.item}",{"price":50})
+        self.assertEqual(self.detail()["grand_total"],147.50)
+        with closing(self.pos.main.get_db()) as db:
+            entry=db.execute("SELECT new FROM audit_log WHERE tbl='proposals' AND field='service_fees' AND row_id='77'").fetchone()
+            self.assertEqual(json.loads(entry[0])["charges"],charges)
+
+    def test_native_fees_preserve_taxable_labor_and_block_underpayment_and_stale_edits(self):
+        pid=self.pos.post(self.owner,"/api/proposals",{"type":"wedding","title":"Wedding","new_customer":{"name":"Sample Customer"}})["entity_id"]
+        self.api=f"/api/proposal/{pid}"
+        def submit(charges):
+            return self.owner.put(self.api,json={"fee_revision":self.detail()["fee_editor"]["revision"],"service_fees":charges})
+        charges=[{"label":"Delivery and Setup","amount_cents":3200}]
+        self.assertEqual(submit(charges).status_code,200)
+        self.post("/items",{"name":"Flowers","price":90})
+        self.assertEqual(self.owner.put(self.api,json={"labor":10,"tax_percentage":7}).status_code,200)
+        self.assertEqual(self.detail()["grand_total"],139)
+        old=self.detail()["fee_editor"]["revision"]
+        charges[0]["amount_cents"]=5500
+        self.assertEqual(submit(charges).status_code,200)
+        self.assertEqual(self.detail()["grand_total"],162)
+        self.assertEqual(submit([]).status_code,200)
+        self.assertEqual(self.detail()["grand_total"],107)
+        self.assertEqual(submit(charges).status_code,200)
+        html=self.owner.get(f"/print/proposal/{pid}/contract").text
+        self.assertIn("<dt>Delivery and Setup</dt><dd>$55.00</dd>",html)
+        self.assertIn("<dt>Labor</dt><dd>$10.00</dd>",html)
+        with closing(self.pos.main.get_rw()) as db,db:
+            db.execute("UPDATE proposals SET total_paid_amount=150 WHERE entity_id=?",(pid,))
+        self.assertEqual(self.owner.put(self.api,json={"fee_revision":old,"service_fees":[]}).status_code,409)
+        self.assertEqual(submit([]).status_code,400)
+        self.assertEqual(self.detail()["grand_total"],162)

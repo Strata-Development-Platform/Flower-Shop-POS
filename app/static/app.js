@@ -389,6 +389,101 @@ function bindProposalStatus(pid, p) {
   };
 }
 
+function editedProposalFees(editor, rows) {
+  const charges = rows.map(({label, amount}) => {
+    const raw = amount.trim();
+    if (!/^(?:\d{1,6}(?:\.\d{1,2})?|\.\d{1,2})$/.test(raw)) throw new Error("Enter a dollar amount with up to two decimal places.");
+    const [dollars, cents=""] = raw.split(".");
+    const amount_cents = Number(dollars)*100 + Number(cents.padEnd(2,"0"));
+    if (!label.trim() || amount_cents<=0) throw new Error("Each fee needs a name and a positive amount.");
+    return {label:label.trim(), amount_cents};
+  });
+  const total = charges.reduce((sum,fee)=>sum+fee.amount_cents,editor.fixed_cents);
+  if (total < editor.paid_cents) throw new Error("The new total would be below payments already applied.");
+  if (total > 99999999) throw new Error("The proposal total cannot exceed $999,999.99.");
+  return {body:{fee_revision:editor.revision,service_fees:charges}, total, balance:total-editor.paid_cents};
+}
+
+function editProposalFees(button,pid,p) {
+  const editor=p.fee_editor;
+  const dialog=document.createElement("dialog");
+  dialog.className="proposal-email-dialog proposal-pricing";
+  dialog.setAttribute("aria-labelledby","fee-title");
+  dialog.innerHTML=`<form><h2 id="fee-title">Edit service fees</h2>
+    <p>${esc(p.title)}</p>
+    <p>Separate fees are non-taxable. For a charge already listed under Design, edit the original item there to avoid charging twice.</p>
+    <div data-fees></div>
+    <div class="bar">
+      <button type="button" class="secondary" data-fee="Delivery and Setup">+ Delivery and Setup</button>
+      <button type="button" class="secondary" data-fee="Repurposing">+ Repurposing</button>
+      <button type="button" class="secondary" data-fee="">+ Other fee</button>
+    </div>
+    <p>Items, labor and tax ${money(editor.fixed_cents/100)} · Payments applied ${money(editor.paid_cents/100)}</p>
+    <p role="status"></p><p role="alert" class="err"></p>
+    <div class="proposal-actions"><button type="submit">Save fees</button>
+      <button type="button" class="secondary" data-cancel>Cancel</button></div></form>`;
+  const form=dialog.querySelector("form"), list=form.querySelector("[data-fees]");
+  const buttons=[...form.querySelectorAll("[data-fee]")], save=form.querySelector('[type="submit"]');
+  const preview=form.querySelector('[role="status"]'), warning=form.querySelector('[role="alert"]');
+  let saving=false;
+  function refresh(){
+    warning.textContent=preview.textContent="";
+    for(const add of buttons)add.disabled=list.children.length>=20;
+    try{
+      const rows=[...list.children].map(row=>({label:row.querySelector("[name=label]").value,amount:row.querySelector("[name=amount]").value}));
+      const result=editedProposalFees(editor,rows);
+      preview.textContent="Proposal total "+money(result.total/100)+" · Balance due "+money(result.balance/100);
+      save.disabled=false;
+      return result;
+    }catch(error){warning.textContent=error.message;save.disabled=true;}
+  }
+  function addFee(label,amount=""){
+    const row=document.createElement("div");
+    row.className="proposal-charge";
+    row.innerHTML=`<label class="proposal-field">Fee name<input name="label" maxlength="120" required></label>
+      <label class="proposal-field">Amount ($)<input name="amount" inputmode="decimal" required></label>
+      <button type="button" class="secondary">Remove</button>`;
+    row.querySelector("[name=label]").value=label;
+    row.querySelector("[name=amount]").value=amount;
+    row.querySelector("button").onclick=()=>{row.remove();refresh();};
+    list.append(row);
+    return row;
+  }
+  for(const fee of editor.charges)addFee(fee.label,(fee.amount_cents/100).toFixed(2));
+  for(const add of buttons)add.onclick=()=>{
+    const row=addFee(add.dataset.fee);
+    row.querySelector(add.dataset.fee?"[name=amount]":"[name=label]").focus();
+    refresh();
+  };
+  form.oninput=refresh;
+  form.querySelector("[data-cancel]").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(saving)e.preventDefault();};
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(saving)return;
+    const result=refresh();
+    if(!result)return;
+    saving=true;
+    for(const input of form.elements)input.disabled=true;
+    try{
+      await jpost("/api/proposal/"+pid,result.body,"PUT");
+    }catch(error){
+      saving=false;
+      for(const input of form.elements)input.disabled=false;
+      refresh();
+      warning.textContent=error.message;
+      return;
+    }
+    dialog.close();
+    toast("Proposal fees saved");
+    if(button.isConnected)await openProposal(pid);
+  };
+  refresh();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function proposalChargeRows(charges) {
   return charges.map(charge => `<tr><td>${esc(charge.label)}</td><td class="num">${money(charge.amount_cents / 100)}</td></tr>`).join("");
 }
@@ -462,7 +557,7 @@ function reviewProposalPricing(button, pid, p) {
       row.querySelector("[name=amount]").value = (charge.amount_cents / 100).toFixed(2);
     } else row.querySelector("[name=label]").focus();
   }
-  for (const charge of p.contract?.reviewed_pricing?.charges || []) addCharge(charge);
+  for (const charge of p.contract?.reviewed_pricing?.charges || p.contract?.service_fees || []) addCharge(charge);
   add.onclick = () => addCharge();
   cancel.onclick = () => dialog.close();
   dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
@@ -593,7 +688,7 @@ async function openProposal(pid, initialPanel = "design") {
     <section class="event-totals"><h2>Proposal totals</h2><table class="totals">
       <tr><td>Subtotal</td><td class="num">${money(p.subtotal)}</td></tr>
       ${showLabor ? `<tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>` : ""}
-      ${reviewed ? proposalChargeRows(reviewed.charges) : local ? "" :
+      ${reviewed ? proposalChargeRows(reviewed.charges) : local ? proposalChargeRows(contract.service_fees || []) :
         `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
          <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
       <tr><td>Tax${reviewed ? "" : ` (${esc(p.tax_percentage)}%)`}</td><td class="num">${money(p.tax_amount)}</td></tr>
@@ -604,6 +699,7 @@ async function openProposal(pid, initialPanel = "design") {
       <tr class="grand"><td>Balance due</td><td class="num">${p.grand_total == null || p.total_paid_amount == null ? "—" :
         money((Math.round(Number(p.grand_total) * 100) - Math.round(Number(p.total_paid_amount) * 100)) / 100)}</td></tr>
       </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button>
+        ${p.fee_editor ? '<button type="button" class="secondary" id="p-fees">Edit service fees</button>' : ""}
         ${canReview ? '<button type="button" class="secondary" id="p-pricing">Review pricing</button>' : ""}</div>
     </section></div>
     <dialog class="proposal-email-dialog" id="p-email-dialog" aria-labelledby="p-email-title">
@@ -618,6 +714,7 @@ async function openProposal(pid, initialPanel = "design") {
     </dialog>`;
   bindProposalEmail(pid);
   bindProposalStatus(pid, p);
+  if (p.fee_editor) $("#p-fees").onclick = event => editProposalFees(event.currentTarget, pid, p);
   if (canReview) $("#p-pricing").onclick = event => reviewProposalPricing(event.currentTarget, pid, p);
   const selectPanel = id => {
     $$("[data-proposal-panel]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.proposalPanel === id)));
@@ -841,7 +938,7 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
     "Corsages": ["Mother of the Bride", "Mother of the Groom", "Grandmothers", "Other"],
     "Ceremony": ["Main Altar", "Aisle Runner", "Other", "Rental"],
     "Reception": ["Centerpieces", "Cake - Top", "Cake - Middle", "Cake - Base", "Other", "Cake Flowers", "Toss Bouquet"],
-    "Other": ["Other"], "Delivery/Setup": ["Delivery", "Setup", "Other"]};
+    "Other": ["Other"], "Delivery/Setup": ["Delivery", "Setup", "Delivery and Setup", "Repurposing", "Other"]};
   let html = "";
   for (const s of sections) {
     const list = bySec[s.id] || [];
@@ -869,7 +966,7 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
   if (!$("#p-sections")) return;
   $("#p-sections").innerHTML = `<h3>Sections and items</h3>
     ${reviewed ? '<p class="sub">Changing the item subtotal recalculates tax at the saved rate. Separate charges stay the same.</p>' :
-      local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
+      local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported total is separate from the item list. An administrator must review the original pricing before editing separate fees.</p>'}
     <div class="proposal-section-entry"><label>Section name <input id="p-section-name" maxlength="80"></label><button id="p-section-add">Add section</button></div>` + html;
   $("#p-section-add").onclick = async () => {
     try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType, reviewed); }

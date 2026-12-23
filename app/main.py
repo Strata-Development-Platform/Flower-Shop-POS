@@ -6490,6 +6490,8 @@ async def api_proposal_detail(pid: int, request: Request):
             return JSONResponse({"error": "not found"}, 404)
         out = dict(r)
         out["contract"] = proposal_contract(con, r)
+        if editor := proposal_contracts.fee_editor(r, out["contract"]):
+            out["fee_editor"] = editor
         if staff.CURRENT.get().admin:
             review = proposal_contracts.pricing_review(con, r, out["contract"])
             if review:
@@ -7545,6 +7547,19 @@ async def proposal_update(pid: int, request: Request):
         row = con.execute("SELECT * FROM proposals WHERE entity_id = ?", (pid,)).fetchone()
         if row is None:
             return JSONResponse({"error": "not found"}, 404)
+        if body.keys() & {"service_fees", "fee_revision"}:
+            contract = proposal_contract(con, row)
+            editor = proposal_contracts.fee_editor(row, contract)
+            if not editor or body.get("fee_revision") != editor["revision"]:
+                return JSONResponse({"error":"Reopen the proposal to review the latest fees, total and payments."}, 409)
+            try:
+                result = proposal_contracts.update_fees(con, row, contract, editor, body)
+            except (ValueError, DecimalException) as exc:
+                return JSONResponse({"error": str(exc)}, 400)
+            old = {"charges": editor["charges"], "total_cents": financials.cents(row["grand_total"])}
+            audit(con, "proposals", pid, "service_fees", jdump(old), jdump(result))
+            con.commit()
+            return {"ok": True, **result}
         clone = row["source"] == "clone"
         if body.keys() & {"subtotal", "tax_amount", "grand_total", "total_paid_amount", "tax_percentage", "labor"}:
             if (proposal_contracts.saved_contract(con, pid) or {}).get("reviewed_pricing"):

@@ -183,7 +183,7 @@ def pricing_review(con, proposal, contract):
         return None
     fields = ("entity_id", "source", "location_id", "primary_customer_id", "title", "event_date",
               "subtotal", "labor", "tax_percentage", "tax_amount", "grand_total", "total_paid_amount")
-    data = [[proposal[key] for key in fields], previous, items]
+    data = [[proposal[key] for key in fields], previous, contract.get("service_fees"), items]
     revision = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     return {"revision": revision, "subtotal_cents": sum(amounts), "item_count": len(items)}
 
@@ -204,10 +204,7 @@ def reviewed_amounts(proposal, subtotal, charges, tax):
     return {"subtotal_cents": subtotal, "charges": charges, "tax_cents": tax, "total_cents": total}
 
 
-def validate_pricing(proposal, review, body):
-    if set(body) != {"revision", "tax_cents", "total_cents", "charges"}:
-        raise ValueError("Submit only the reviewed charges, tax, total and revision.")
-    charges = body["charges"]
+def validate_charges(charges):
     if not isinstance(charges, list) or len(charges) > 20:
         raise ValueError("Enter up to 20 separate charges.")
     clean = []
@@ -218,6 +215,54 @@ def validate_pricing(proposal, review, body):
         if not label.isprintable():
             raise ValueError("Use a single line of text for each charge label.")
         clean.append({"label": label, "amount_cents": checked_cents(charge["amount_cents"], "a charge", positive=True)})
+    return clean
+
+
+def fees(contract):
+    reviewed = contract.get("reviewed_pricing")
+    return reviewed["charges"] if reviewed else contract.get("service_fees", [])
+
+
+def fee_editor(proposal, contract):
+    """Only expose a fee edit when the existing total is fully accounted for."""
+    reviewed = contract.get("reviewed_pricing")
+    if proposal["source"] != "clone" and not reviewed:
+        return None
+    saved = fees(contract)
+    subtotal, tax, total, paid = (financials.cents(proposal[key]) for key in
+                                  ("subtotal","tax_amount","grand_total","total_paid_amount"))
+    labor = 0 if reviewed else financials.cents(proposal["labor"]) or 0
+    if subtotal is None or tax is None or total is None:
+        return None
+    fixed = subtotal + labor + tax
+    if fixed + sum(item["amount_cents"] for item in saved) != total:
+        return None
+    snapshot = [proposal["entity_id"], proposal["location_id"], subtotal, labor, tax, total, paid, saved, reviewed]
+    revision = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+    return {"revision": revision, "fixed_cents": fixed, "paid_cents": paid or 0, "charges": saved}
+
+
+def update_fees(con, proposal, contract, editor, body):
+    if set(body) != {"fee_revision", "service_fees"}:
+        raise ValueError("Save service fees separately from other proposal edits.")
+    charges = validate_charges(body["service_fees"])
+    total = checked_cents(editor["fixed_cents"] + sum(item["amount_cents"] for item in charges), "a total")
+    if total < editor["paid_cents"]:
+        raise ValueError("The new total would be below payments already applied.")
+    pid = proposal["entity_id"]
+    if contract.get("reviewed_pricing"):
+        pricing = {**contract["reviewed_pricing"], "charges": charges, "total_cents": total}
+        save_pricing(con, pid, contract, pricing)
+    else:
+        save_contract(con, pid, {**contract, "service_fees": charges})
+        con.execute("UPDATE proposals SET grand_total=? WHERE entity_id=?", (total/100, pid))
+    return {"charges": charges, "total_cents": total}
+
+
+def validate_pricing(proposal, review, body):
+    if set(body) != {"revision", "tax_cents", "total_cents", "charges"}:
+        raise ValueError("Submit only the reviewed charges, tax, total and revision.")
+    clean = validate_charges(body["charges"])
     # Preserve the quoted tax down to the cent. Verify the rate is usable for future line edits.
     order_pricing.rate(proposal["tax_percentage"], "Proposal tax rate")
     pricing = reviewed_amounts(proposal, review["subtotal_cents"], clean, checked_cents(body["tax_cents"], "tax"))
@@ -227,7 +272,9 @@ def validate_pricing(proposal, review, body):
 
 
 def save_pricing(con, pid, contract, pricing):
-    save_contract(con, pid, {**contract, "reviewed_pricing": pricing})
+    snapshot = {**contract, "reviewed_pricing": pricing}
+    snapshot.pop("service_fees", None)
+    save_contract(con, pid, snapshot)
     con.execute("UPDATE proposals SET subtotal=?,tax_amount=?,grand_total=? WHERE entity_id=?",
                 (pricing["subtotal_cents"] / 100, pricing["tax_cents"] / 100, pricing["total_cents"] / 100, pid))
 
@@ -255,8 +302,11 @@ def recalculate(con, pid):
     before_tax = subtotal + order_pricing.amount(row["labor"], "Labor")
     rate = order_pricing.rate(row["tax_percentage"], "Proposal tax rate")
     tax = order_pricing.cents(before_tax * rate / 100)
+    total = before_tax + tax + Decimal(sum(fee["amount_cents"] for fee in fees(contract))) / 100
+    if fees(contract) and total < Decimal(financials.cents(row["total_paid_amount"]) or 0) / 100:
+        raise ValueError("The new total would be below payments already applied.")
     con.execute("UPDATE proposals SET subtotal=?,tax_amount=?,grand_total=? WHERE entity_id=?",
-                (float(subtotal), float(tax), float(before_tax + tax), pid))
+                (float(subtotal), float(tax), float(total), pid))
 
 
 def grouped_items(sections, items):
@@ -361,7 +411,7 @@ def render(proposal, contract, sections, items, settings, *, images=(), sample=F
     balance = (total - paid) / 100 if total is not None and paid is not None else None
     # Imported labor is a pricing setting, not a dollar amount to add to the quote.
     reviewed = contract.get("reviewed_pricing")
-    charges = [(item["label"], item["amount_cents"] / 100) for item in reviewed["charges"]] if reviewed else []
+    charges = [(item["label"], item["amount_cents"] / 100) for item in fees(contract)]
     if not reviewed and proposal["source"] != "floranext":
         charges.append(("Labor", proposal.get("labor")))
     amounts = "".join(f"<div><dt>{e(label)}</dt><dd>{amount}</dd></div>" for label, value in (
