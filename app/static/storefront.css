@@ -277,3 +277,21 @@ body:has(.storefront-payment[open]) { overflow: hidden; }
   .branch-photos {flex-direction:column}
   .branch-photos>img,.branch-photos .page-gallery {width:100%;max-width:100%}
 }
+
+/* Website hours, availability and required acknowledgments */
+.flower-notice,.flower-policy,[data-schedule-message]{padding:.85rem 1rem;white-space:pre-line;overflow-wrap:anywhere}
+.flower-notice{background:var(--accent);color:white;text-align:center}
+.flower-policy,[data-schedule-message]{background:var(--paper);color:var(--ink);border-inline-start:3px solid var(--accent);font-size:.95rem}
+.flower-hours{margin:1rem auto;padding:.75rem 1rem;max-width:70rem;border-block:1px solid var(--rule)}
+.flower-hours summary{font-weight:600;cursor:pointer}
+[data-schedule-calendar]{max-width:26rem;margin-block:1rem}
+.flower-month,.flower-days{display:grid;text-align:center;align-items:center;gap:.2rem}
+.flower-month{grid-template-columns:2.6rem 1fr 2.6rem;margin-bottom:.5rem}
+.flower-days{grid-template-columns:repeat(7,minmax(0,1fr));font-size:.9rem}
+[data-schedule-calendar] button{background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:.45rem;padding:.2rem;min-width:0;min-height:2.45rem;width:100%;font:inherit;cursor:pointer}
+[data-schedule-calendar] button:disabled{opacity:.5;text-decoration:line-through;cursor:default;border-color:transparent}
+[data-schedule-calendar] button[aria-pressed=true],[data-schedule-calendar] button:enabled:hover{background:var(--accent);color:white}
+[data-order-ack] label{display:flex;gap:.7rem;align-items:flex-start;line-height:1.45;cursor:pointer}
+[data-order-ack] input[type=checkbox]{width:1.2rem;height:1.2rem;flex:none;margin:.2rem 0;accent-color:var(--accent)}
+[data-order-ack] span{white-space:pre-line}
+[data-order-ack][hidden],[data-date-label][hidden],[data-schedule-calendar][hidden],[data-schedule-message][hidden]{display:none!important}

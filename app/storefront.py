@@ -19,11 +19,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import storefront_marketing, storefront_themes
+    from . import storefront_schedule, storefront_marketing, storefront_themes
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
-    import storefront_marketing, storefront_themes
+    import storefront_schedule, storefront_marketing, storefront_themes
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -1076,6 +1076,8 @@ def file_response(pos, route, *, draft=False, query="", host="", width="", demo_
                 # Live holds, stock updates and changed domains can invalidate a publish date.
                 data["_modified"] = {path: history[path][1] for path, digest in page_fingerprints(data)
                                      if path in history and history[path][0] == digest}
+            if route not in ("/sitemap.xml","/robots.txt","/storefront.json") and not route.startswith("/assets/"):
+                storefront_schedule.decorate(db, data, storefront_orders.locations(db))
             design, demo_bar = design_key(db), ""
             if getattr(pos, "LIVE_DEMO", False) and not draft:
                 design, demo_bar = pos.demo.theme_bar(demo_themes(), demo_theme, design, query, pos.demo.generation(db))
@@ -1177,6 +1179,16 @@ def install(pos):
     @app.get(base)
     async def storefront_editor():
         return await action(read_model)
+
+    @app.get(base + "/schedule")
+    async def read_schedule():
+        return await action(storefront_schedule.manage, pos)
+
+    @app.put(base + "/schedule")
+    async def update_schedule(request: Request):
+        if denied():
+            return forbidden()
+        return await action(storefront_schedule.manage, pos, await json_object(request, 512 * 1024))
 
     @app.get(base + "/marketing")
     async def marketing_report():
