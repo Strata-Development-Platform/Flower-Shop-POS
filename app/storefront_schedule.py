@@ -365,8 +365,16 @@ def decorate(db, data, stores):
                            "validThrough":last.isoformat(), "opens":rule["start"] if rule["mode"]!="closed" else "00:00",
                            "closes":rule["end"] if rule["mode"]!="closed" else "00:00"})
             if today >= first - DAY * rule["announce"]:
-                message = rule["notice"] or ("Order online for another available date." if rule["mode"]=="closed" else "")
-                data.setdefault("_notices", []).append(prefix + text + " " + message)
+                closed = rule["mode"] == "closed"
+                status = {"closed": "Closed", "both": "Special hours",
+                          "pickup": "Pickup only", "delivery": "Delivery only"}[rule["mode"]]
+                data.setdefault("_notices", []).append({
+                    "store": store["name"] if len(stores) > 1 else "",
+                    "name": rule["name"], "status": status,
+                    "first": first.isoformat(), "last": last.isoformat(),
+                    "hours": "" if closed else hours({**rule, "mode": "both"}),
+                    "message": rule["notice"].strip() or ("Order online for another available date." if closed else ""),
+                })
         data.setdefault("_hours", []).append((prefix + "Shop hours", weekly + special))
         for location in data["locations"]:
             if location.get("review_store"):

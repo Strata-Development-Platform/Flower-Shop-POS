@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import test_storefront
-from app import storefront_schedule as schedule, storefront_payments as payments
+from app import storefront_pages, storefront_schedule as schedule, storefront_payments as payments
 
 
 class ScheduleTests(unittest.TestCase):
@@ -25,6 +25,39 @@ class ScheduleTests(unittest.TestCase):
         body = dict(delivery_date=day, pickup_time=pickup, items=[dict(product_slug="roses")],
                     order_type="Website / Pickup" if pickup else "Website / Delivery")
         return schedule.required(None,1,body,now or self.now)
+
+    def test_scheduled_banner(self):
+        rule = self.cfg["exceptions"][0]
+        rule.update(first="2026-12-24", last="2026-12-25", name="Christmas Eve and Christmas Day", notice="")
+
+        def banner(stores):
+            data = dict(products=[], locations=[])
+            with patch.object(schedule, "clock", return_value=self.now):
+                schedule.decorate(None, data, stores)
+            return storefront_pages.schedule_notice(data["_notices"][0])
+
+        stores = [dict(id=1, name="A & B")]
+        notice = banner(stores)
+        self.assertIn('>Closed</span>', notice)
+        self.assertIn('>Christmas Eve and Christmas Day</strong>', notice)
+        self.assertIn('<time datetime="2026-12-24">Thu, Dec 24</time> – <time datetime="2026-12-25">Fri, Dec 25</time>', notice)
+        self.assertIn('>Order online for another available date.</div>', notice)
+        self.assertNotIn("A &amp; B", notice)
+        self.assertNotIn("flower-notice-hours", notice)
+
+        rule.update(name="<Holiday>", last=rule["first"], mode="pickup", notice="Come by <noon>")
+        notice = banner(stores + [dict(id=2, name="C")])
+        self.assertEqual(notice.count("<time "), 1)
+        self.assertIn("A &amp; B", notice)
+        self.assertIn("&lt;Holiday&gt;", notice)
+        self.assertIn("Come by &lt;noon&gt;", notice)
+        self.assertEqual(notice.count("Pickup only"), 1)
+        self.assertIn("9:00 AM – 5:00 PM", notice)
+        self.assertNotIn("another available date", notice)
+        rule.update(mode="both", notice="")
+        notice = banner(stores)
+        self.assertIn(">Special hours</span>", notice)
+        self.assertNotIn("flower-notice-message", notice)
 
     def test_holiday_weekend_and_cutoff(self):
         self.assertIn("Monday, December 28",self.required()["same_day"])

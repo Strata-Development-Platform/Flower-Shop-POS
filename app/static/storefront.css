@@ -279,8 +279,22 @@ body:has(.storefront-payment[open]) { overflow: hidden; }
 }
 
 /* Website hours, availability and required acknowledgments */
-.flower-notice,.flower-policy,[data-schedule-message]{padding:.85rem 1rem;white-space:pre-line;overflow-wrap:anywhere}
-.flower-notice{background:var(--accent);color:white;text-align:center}
+.flower-notice{display:flex;align-items:center;justify-content:center;gap:1.25rem;padding:1rem;color:var(--ink);background:var(--linen,var(--paper));border-bottom:1px solid var(--rule);line-height:1.4;overflow-wrap:anywhere}
+.flower-notice-status{flex:none;padding:.4rem .9rem;border-radius:2rem;background:var(--accent);color:white;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em}
+.flower-notice-details{max-width:36rem}
+.flower-notice-store{display:block;font-size:.8rem;font-weight:600;margin-bottom:.15rem}
+.flower-notice-name{display:block;font:600 1.3rem/1.2 var(--serif,Georgia,serif);text-wrap:balance}
+.flower-notice-dates{margin-top:.25rem;font-size:.93rem;font-variant-numeric:tabular-nums}
+.flower-notice-dates time,.flower-notice-hours{display:inline-block}
+.flower-notice-hours{margin-inline-start:1rem;font-weight:600}
+.flower-notice-message{border-inline-start:1px solid var(--rule);padding:.65rem 0 .65rem 1.25rem;max-width:27rem;white-space:pre-line;font-size:.95rem;text-wrap:pretty}
+@media(max-width:52rem){
+  .flower-notice{flex-direction:column;gap:.5rem;text-align:center;padding:.85rem 1rem}
+  .flower-notice-name{font-size:1.15rem}
+  .flower-notice-hours{display:block;margin:.15rem 0 0}
+  .flower-notice-message{border:0;padding:0;font-size:.9rem;text-wrap:balance}
+}
+.flower-policy,[data-schedule-message]{padding:.85rem 1rem;white-space:pre-line;overflow-wrap:anywhere}
 .flower-policy,[data-schedule-message]{background:var(--paper);color:var(--ink);border-inline-start:3px solid var(--accent);font-size:.95rem}
 .flower-hours{margin:1rem auto;padding:.75rem 1rem;max-width:70rem;border-block:1px solid var(--rule)}
 .flower-hours summary{font-weight:600;cursor:pointer}
