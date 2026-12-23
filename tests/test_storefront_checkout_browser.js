@@ -56,7 +56,10 @@ def demo_page(key, path):
     bar = demo.theme_bar(storefront_themes.DEMO_THEMES, key, "", "", "fixture")[1]
     return storefront_pages.render(data, path, design=key, demo_bar=bar)[0]
 
+holiday = dict(store="", name="Christmas Eve and Christmas Day", status="Closed", hours="",
+               first="2026-12-24", last="2026-12-25", message="Order online for another available date.")
 print(json.dumps({
+    "holiday": storefront_pages.render(dict(data, _notices=[holiday]), "/checkout/", design="virginia-heritage")[0],
     "designs": {key: {"checkout": demo_page(key, "/checkout/"), "css": demo_page(key, "/assets/theme.css")}
                 for key, label in storefront_themes.DEMO_THEMES},
     "demo": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True,
@@ -430,6 +433,22 @@ test("each demo design keeps the menu, cart and fictional checkout usable on pho
       assertClean();
     });
   }
+});
+
+test("holiday banner separates the status, dates and ordering message on desktop and phones", options, async t => {
+  const {page, assertClean} = await fixture(t, {design: "holiday"});
+  const banner = page.getByRole("note").filter({hasText: "Christmas Eve and Christmas Day"});
+  assert.equal(await banner.locator(".flower-notice-status").innerText(), "CLOSED");
+  assert.deepEqual(await banner.locator("time").allTextContents(), ["Thu, Dec 24", "Fri, Dec 25"]);
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({width, height: 844});
+    const dates = await banner.locator(".flower-notice-dates").boundingBox();
+    const message = await banner.getByText("Order online for another available date.").boundingBox();
+    assert.ok(width > 900 ? message.x >= dates.x + dates.width : message.y >= dates.y + dates.height);
+    assert.ok(await banner.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await screenshot(page, `holiday-${width}.png`);
+  }
+  assertClean();
 });
 
 test("holiday dates, shop countdown and separate required policies on mobile", options, async t => {

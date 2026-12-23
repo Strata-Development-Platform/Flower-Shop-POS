@@ -1270,6 +1270,25 @@ def cart_url(path):
     return asset_url(path, "cart.js", cart)
 
 
+def schedule_notice(note):
+    def day(value):
+        when = date.fromisoformat(value)
+        return (f'<time datetime="{when.isoformat()}">'
+                f'{when:%a, %b} {when.day}</time>')
+
+    dates = day(note["first"])
+    if note["first"] != note["last"]:
+        dates += " – " + day(note["last"])
+    store = f'<span class="flower-notice-store">{esc(note["store"])}</span>' if note["store"] else ""
+    hours = f'<span class="flower-notice-hours">{esc(note["hours"])}</span>' if note["hours"] else ""
+    message = f'<div class="flower-notice-message">{esc(note["message"])}</div>' if note["message"] else ""
+    return (f'<div class="flower-notice" role="note">'
+            f'<span class="flower-notice-status">{esc(note["status"])}</span>'
+            f'<div class="flower-notice-details">{store}'
+            f'<strong class="flower-notice-name">{esc(note["name"])}</strong>'
+            f'<div class="flower-notice-dates">{dates}{hours}</div></div>{message}</div>')
+
+
 def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar=""):
     theme = None
     if demo_bar and not builtin_only:
@@ -1362,8 +1381,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     notices += [external(shop[key.lower()], key) for key in ("Instagram", "Facebook", "Pinterest")]
     notices += [link(path, url_for("pages", row), row["title"]) for row in data["pages"][8:]]
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
-    announcement += "".join(f'<div class="announcement flower-notice">{esc(note)}</div>'
-                            for note in data.get("_notices", []))
+    announcement += "".join(schedule_notice(note) for note in data.get("_notices", []))
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = structured(data, path, section, item) + trail_schema if indexable else ""
     scripts = ""
