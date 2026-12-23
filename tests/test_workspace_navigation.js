@@ -3656,3 +3656,16 @@ test("Today keeps order actions in view and reserves a compact right column for 
   t.diagnostic(html.match(/<title>(Today widths [^<]+)/)?.[1] || "No width measurements");
   assert.match(html, />passed<\/body>/, html.match(/failed [^<]+/)?.[0] || "Today layout did not render");
 });
+
+test("proposal fee edits preview the new balance and only submit fee data", () => {
+  const {context}=loadApp();
+  const editor={fixed_cents:9135, paid_cents:4000, revision:"f1"};
+  const result=context.editedProposalFees(editor,[{label:"Delivery and Setup",amount:"25.50"},{label:"Repurposing",amount:"10"}]);
+  assert.equal(result.total,12685);
+  assert.equal(result.balance,8685);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.body)),{fee_revision:"f1",service_fees:[
+    {label:"Delivery and Setup",amount_cents:2550},{label:"Repurposing",amount_cents:1000}]});
+  assert.equal(context.editedProposalFees(editor,[]).total,9135);
+  for(const amount of ["0","-1","0.009","1e2",""])assert.throws(()=>context.editedProposalFees(editor,[{label:"Fee",amount}]));
+  assert.throws(()=>context.editedProposalFees({...editor, paid_cents:10000},[]), /below payments/);
+});
