@@ -481,6 +481,8 @@ def install(pos):
             for key in ("manager_discount_limit", "manager_refund_limit"):
                 if values.get(key):
                     values[key] = str(order_pricing.amount(values[key], key.replace("_", " ")))
+            if "wire_service_fee" in values:
+                values["wire_service_fee"] = order_pricing.wire_service_fee_setting(values["wire_service_fee"])
             if "credit_card_fee_rate" in values:
                 values["credit_card_fee_rate"] = str(order_pricing.rate(
                     values["credit_card_fee_rate"], "Credit-card fee", order_pricing.MAX_CREDIT_FEE_RATE, order_pricing.CENT))

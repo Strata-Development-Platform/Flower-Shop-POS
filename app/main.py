@@ -189,12 +189,15 @@ CORRECTABLE = {"delivery_instructions", "card_message", "delivery_date", "pickup
 
 STATUSES_DEFAULT = "Order Received|In Progress|Ready for Delivery|Out for Delivery|Taken/Delivered|Cancelled"
 
+IMPORTED_WIRE_FEE = "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"
+
 CHECKOUT_SETTINGS = {
     "tax_rate": ("7.00", "Shop sales tax rate (%)", "percent"),
     "tax_delivery": ("0", "Apply shop sales tax to delivery charges", "bool"),
     "credit_card_fee_enabled": ("0", "Charge a credit-card fee", "bool"),
     "credit_card_fee_rate": ("0.00", "Credit-card fee (%)", "percent"),
     "tax_credit_card_fee": ("1", "Apply sales tax to credit-card fees", "bool"),
+    "wire_service_fee": ("0.00", "Wire service fee ($)", "money"),
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS, **delivery_routing.STOREFRONT_WIRE_SETTINGS,
@@ -1837,8 +1840,18 @@ async def link_order_customer(eid: int, request: Request):
 
 # --------------------------------------------------------------- prints -----
 
+def imported_wire_fee(value):
+    """Use the original fee until an owner saves a POS default, including zero."""
+    try:
+        return str(order_pricing.amount(value, "Wire service fee"))
+    except (ValueError, DecimalException):
+        return CHECKOUT_SETTINGS["wire_service_fee"][0]
+
+
 def read_settings(con, *, branding=False, location=None, register=None):
     settings = dict(con.execute("SELECT key,value FROM settings"))
+    if "wire_service_fee" not in settings and IMPORTED_WIRE_FEE in settings:
+        settings["wire_service_fee"] = imported_wire_fee(settings[IMPORTED_WIRE_FEE])
     if location is not None:
         if location != 1:
             for key in ("shop_addr1", "shop_addr2", "shop_phone", "receipt_address", "receipt_queue"):
@@ -2249,9 +2262,7 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
         if not allow_order_exemption or method != "credit_card" or staff.CURRENT.get() is None:
             raise ValueError("Only staff credit-card checkouts can waive the fee.")
         fee_rate = p.ZERO
-    wire_default = None
-    if "Wire Out" in str(body.get("channel_suffix") or ""):
-        wire_default = settings.get("live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount")
+    wire_default = settings.get("wire_service_fee") if body.get("channel_suffix") in ("Wire Out", "Wire Out-HA") else None
     try:
         priced = p.price_order(
             body["items"], tax_rate=tax_rate,
@@ -4585,7 +4596,7 @@ async def api_settings_get(request: Request):
         if user and (not user.admin or request.query_params.get("view") == "location"):
             visible = {"shop_name", "shop_addr1", "shop_addr2", "delivery_default", "delivery_distance_enabled", "delivery_zip_enabled",
                        "receipt_mode", "tax_rate", "tax_delivery",
-                       "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"}
+                       "wire_service_fee", IMPORTED_WIRE_FEE}
             effective = read_settings(con, location=branch_id(), register=user.register)
             if not DEMO_MODE and storefront.live_enabled(con):
                 data = storefront.storefront_marketing.published(con)
@@ -4600,6 +4611,8 @@ async def api_settings_get(request: Request):
         has_logo = shop_branding.logo_exists(con)
     finally:
         con.close()
+    if "wire_service_fee" not in rows and IMPORTED_WIRE_FEE in rows:
+        rows["wire_service_fee"] = {"value": imported_wire_fee(rows[IMPORTED_WIRE_FEE]["value"])}
     for key, (default, label, kind) in SETTING_DEFAULTS.items():
         value = rows.get(key, {}).get("value", default)
         rows[key] = {"key": key, "value": value, "label": label, "kind": kind}
@@ -4657,6 +4670,8 @@ async def api_settings_set(request: Request):
         order_notifications.validate_changes(body)
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
+        if "wire_service_fee" in body:
+            body["wire_service_fee"] = order_pricing.wire_service_fee_setting(body["wire_service_fee"])
         if "credit_card_fee_rate" in body:
             body["credit_card_fee_rate"] = format(order_pricing.rate(
                 body["credit_card_fee_rate"], "Credit-card fee",
