@@ -205,9 +205,20 @@ def context(db, stores):
     return {"schedules": configs} if configs else {}
 
 
+def catalog_rules(data):
+    """Explicit category IDs supersede legacy category names."""
+    categories = {c["id"]: c["name"] for c in data.get("collections", []) if c.get("id")}
+    for product in data["products"]:
+        if "category_ids" in product:
+            yield {**product, "collection": "", "additional_collections": "\n".join(
+                categories.get(key, "") for key in product["category_ids"])}
+        else:
+            yield product
+
+
 def products(db):
     row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
-    return json.loads(row[0])["products"] if row and row[0] else []
+    return list(catalog_rules(json.loads(row[0]))) if row and row[0] else []
 
 
 def required(db, location, body, now):
@@ -338,8 +349,8 @@ def decorate(db, data, stores):
             continue
         prefix = store["name"] + " · " if len(stores) > 1 else ""
         if cfg["substitutions"]:
-            for item in data["products"]:
-                if applies(cfg, item):
+            for item, rule in zip(data["products"], catalog_rules(data)):
+                if applies(cfg, rule):
                     item.setdefault("_policies", []).append(prefix + cfg["substitution_text"])
         if not cfg["enabled"]:
             continue

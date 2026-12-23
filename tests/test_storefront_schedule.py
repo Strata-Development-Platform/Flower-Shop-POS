@@ -63,6 +63,12 @@ class ScheduleTests(unittest.TestCase):
         self.cfg["scope"]="designer"
         self.assertNotIn("substitution",self.required())
         self.assertTrue(schedule.applies(self.cfg,{"title":"Designer’s Choice · Autumn"}))
+        indexed = list(schedule.catalog_rules({
+            "collections":[{"id":"design","name":"Designer’s Choice"}],
+            "products":[{"title":"Seasonal Roses","category_ids":["design"]},
+                        {"title":"Roses","collection":"Designer’s Choice","category_ids":[]}]}))
+        self.assertTrue(schedule.applies(self.cfg, indexed[0]))
+        self.assertFalse(schedule.applies(self.cfg, indexed[1]))
         self.assertFalse(schedule.applies(self.cfg,{"title":"Designer’s Choice", "checkout_addon":True}))
         self.cfg.update(scope="selected",products=["R"])
         self.assertIn("substitution",self.required())
