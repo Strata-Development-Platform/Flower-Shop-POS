@@ -90,13 +90,13 @@ function quoteFor(input) {
     ...(delivery_cents ? {delivery_route_quote: "fixture-delivery-route"} : {})};
 }
 
-async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pending = false,
+async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pending = false, schedules,
   viewport = {width: 1440, height: 900}} = {}) {
   const context = await browser.newContext({viewport});
   t.after(() => context.close());
   const estimates = [], unexpected = [], errors = [], submitted = [];
   let holdNext;
-  await context.addInitScript(({cart, pending, design}) => {
+  await context.addInitScript(({cart, pending, design, schedules}) => {
     // Seed the demo once so the real cart and saved form survive theme navigation.
     if (design === "demo" && sessionStorage.getItem("demo-generation") === "fixture") return;
     sessionStorage.setItem("flower-shop-cart", JSON.stringify(cart));
@@ -106,7 +106,7 @@ async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pend
     }
     const state = window.checkoutTest = {pending, payments: [], recoveries: 0, holdPayment: false};
     window.POSStorefrontPayment = Object.freeze({
-      context: async () => ({enabled: true, sandbox: true, site: "fixture-uat", locations: [{id: 42, name: "Test shop"}]}),
+      context: async () => ({enabled: true, sandbox: true, site: "fixture-uat", schedules, locations: [{id: 42, name: "Test shop"}]}),
       getPending: () => state.pending ? {request_key: "fixture-payment"} : null,
       recover: async () => { state.recoveries++; state.pending = false; return {released: true}; },
       pay: async body => {
@@ -115,7 +115,7 @@ async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pend
         return {cancelled: true};
       },
     });
-  }, {cart, pending, design});
+  }, {cart, pending, design, schedules});
   await context.route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) {
@@ -180,7 +180,9 @@ async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pend
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin + "/checkout/");
-  if (pending) {
+  if (schedules) {
+    await page.locator(".flower-days button").first().waitFor();
+  } else if (pending) {
     await page.waitForFunction(() => document.querySelector('[data-storefront-checkout] button[type="submit"]')?.textContent === "Check original payment");
   } else {
     await page.waitForFunction(() => !document.querySelector('[data-storefront-checkout] button[type="submit"]')?.disabled);
@@ -428,4 +430,41 @@ test("each demo design keeps the menu, cart and fictional checkout usable on pho
       assertClean();
     });
   }
+});
+
+test("holiday dates, shop countdown and separate required policies on mobile", options, async t => {
+  const cutoff = Date.parse("2026-12-24T14:00:00-05:00") / 1000;
+  const hours = ["both","09:00","17:00"];
+  const schedules = {42:{today:"2026-12-24", now:cutoff-7200, zone:"America/New_York",
+    calendar:{"2026-12-24":hours,"2026-12-28":hours}, cutoff, delivery_until:cutoff,
+    pickup_until:cutoff+3600, lead:60, timer:true, affected:["roses"], substitution_text:"Substitutions may apply.",
+    same_text:"We will try today.", fallback:"Monday, December 28"}};
+  const f = await fixture(t, {schedules, viewport:{width:390,height:830}, design:"virginia-heritage"});
+  const {page}=f, checkout=page.locator("[data-storefront-checkout]");
+  const day = value => checkout.locator(".flower-days button").filter({hasText:new RegExp("^"+value+"$")});
+  assert.ok(await day(25).isDisabled());
+  await day(24).click();
+  await checkout.locator("[name=fulfillment]").selectOption("delivery");
+  for (const [name,value] of Object.entries({name:"Test Buyer",phone:"8045550101",email:"buyer@example.test",
+    billing_street:"14 Flower Lane",billing_city:"Sample",billing_state:"VA",billing_postal:"23181",
+    recipient:"Test Person",recipient_phone:"8045550102",recipient_street:"18 Garden Road",
+    recipient_city:"Sample",recipient_state:"VA",recipient_postal:"23181"})){
+    await checkout.locator('[name="'+name+'"]').fill(value);
+  }
+  await waitForTotal(page,15067);
+  assert.match(await checkout.locator("[data-schedule-message]").innerText(),/2:00 PM/);
+  const boxes=checkout.locator("[data-order-ack] input"),submit=checkout.locator('button[type="submit"]');
+  assert.equal(await boxes.count(),2);
+  await boxes.first().check();
+  assert.ok(await submit.isDisabled());
+  await boxes.last().check();
+  await submit.click();
+  const body=await page.evaluate(()=>checkoutTest.payments[0]);
+  assert.equal(body.acknowledgments.substitution.checked,true);
+  assert.match(body.acknowledgments.same_day.text,/Monday, December 28/);
+  await day(28).click();
+  assert.equal(await boxes.count(),1);
+  assert.ok(!(await boxes.first().isChecked()));
+  assert.ok(await submit.isDisabled());
+  f.assertClean();
 });

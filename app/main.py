@@ -1195,6 +1195,13 @@ def order_detail(eid):
             out["fsn_delivery_status"] = ("Confirmed in FSN" if delivery_sync and delivery_sync["confirmed_at"] else
                                           "Waiting for FSN confirmation" if delivery_sync and delivery_sync["delivered_day"] else None)
         out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
+        accepted = con.execute("""SELECT json_extract(coalesce(s.checkout, r.details), '$.acknowledgments')
+            FROM web_order_decisions d
+            LEFT JOIN storefront_payment_sessions s ON d.source='card' AND s.request_key=d.request_key
+            LEFT JOIN storefront_requests r ON d.source='request' AND r.request_key=d.request_key
+            WHERE d.order_id=? AND d.status='accepted'""", (eid,)).fetchone()
+        if accepted and accepted[0]:
+            out["website_acknowledgments"] = json.loads(accepted[0])
         out["delivery_completion"] = delivery_log.delivery_record(con, eid)
         if out["delivery_completion"] and "delivery_day" in out["delivery_completion"] and not removed and not any(
             (out[key] or "").strip().lower() in financials.CANCELLED for key in ("status", "detail_status")

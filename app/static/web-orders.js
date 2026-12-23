@@ -154,6 +154,10 @@ function openWebOrderReview(order,data,card){
   group("Sender",[details.sender_name||details.name,details.sender_phone||details.phone,details.sender_email||details.email]);
   group("Recipient",[details.recipient_name||details.recipient,details.recipient_phone,details.shipping_address||details.address]);
   dialog.append(parties);
+  if(details.acknowledgments){
+    webOrderText(dialog,"h3","Policies accepted · "+details.acknowledgments.accepted_at);
+    for(const text of Object.values(details.acknowledgments.policies))webOrderText(dialog,"p",text);
+  }
   const products=document.createElement("section");webOrderReviewItems(products,order);dialog.append(products);
   if(details.card_message||details.message){
     webOrderText(dialog,"h3","Card message");webOrderText(dialog,"p",details.card_message||details.message,"web-review-text");
@@ -246,6 +250,7 @@ async function renderWebOrders(){
     const card=document.createElement("article");card.className="card";
     const line=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;card.append(el);};
     line("h2",(r.sandbox?"SANDBOX · ":"")+r.key.slice(0,12).toUpperCase()+" · "+labels[r.status]);
+    if(d.acknowledgments?.policies?.same_day)line("strong","Same-day delivery requested");
     line("p",[r.location,r.created,d.order_type||d.fulfillment,d.delivery_date||d.date,d.pickup_time||d.time].filter(Boolean).join(" · "));
     line("p",[d.sender_name||d.name,d.sender_phone||d.phone,d.sender_email||d.email].filter(Boolean).join(" · "));
     line("p",[d.recipient_name||d.recipient,d.recipient_phone,d.shipping_address||d.address].filter(Boolean).join(" · "));

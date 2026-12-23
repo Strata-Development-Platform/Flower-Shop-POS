@@ -58,7 +58,7 @@ window.POSStorefrontPayment = (() => {
     requestKey ||= crypto.randomUUID().replaceAll("-", "");
     save();
     const data = {request_key:requestKey, generation, recipient_id:recipientId,
-      items:order.items, location_id:order.location_id, amount_cents:amount};
+      acknowledgments:order.acknowledgments, items:order.items, location_id:order.location_id, amount_cents:amount};
     for (const field of fields) data[field] = order[field];
     const response = await fetch("/checkout/", {method:"POST", credentials:"omit",
       headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});

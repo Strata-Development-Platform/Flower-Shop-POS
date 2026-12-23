@@ -525,6 +525,9 @@
       field(info, "Phone", receipt.phone);
       field(info, "Fulfillment", receipt.wire_out ? "Delivery through a partner florist" : receipt.fulfillment === "delivery" ? "Delivery" : "Pickup");
       field(info, "Requested date", receipt.date);
+      if(receipt.acknowledgments){
+        for(const text of Object.values(receipt.acknowledgments.policies))field(info,"Accepted policy",text);
+      }
       field(info, "Requested pickup time", receipt.time);
       if (receipt.fulfillment === "delivery") {
         field(info, "Recipient", receipt.recipient);
@@ -613,6 +616,163 @@
     showConfirmation(result, status.textContent);
   }
 
+  // The server supplies dates in shop time. Never use the shopper's local day for availability.
+  const calendar = checkout.querySelector("[data-schedule-calendar]");
+  const message = checkout.querySelector("[data-schedule-message]");
+  const policies = checkout.querySelector("[data-order-ack]");
+  let receivedAt, calendarKey, policyKey, visibleMonth, scheduleTick, requiredChecks = [];
+  const ymd = day => day.toISOString().slice(0,10);
+  const asDay = value => new Date(value+"T12:00:00Z");
+  const dayText = (day, options) => day.toLocaleDateString("en-US",{timeZone:"UTC",...options});
+  function drawCalendar(plan, selected, available) {
+    const start = plan.today.slice(0,7);
+    const lastDay = asDay(plan.today);
+    lastDay.setUTCDate(lastDay.getUTCDate()+365);
+    const end = ymd(lastDay).slice(0,7);
+    if (!visibleMonth || visibleMonth<start || visibleMonth>end) visibleMonth=selected.value.slice(0,7) || start;
+    const cursor = asDay(visibleMonth+"-01");
+    const month = cursor.getUTCMonth();
+    calendar.replaceChildren();
+    const header=document.createElement("div");
+    header.className="flower-month";
+    for (const direction of [-1,0,1]) {
+      if (!direction) {
+        const heading=document.createElement("strong");
+        heading.textContent=dayText(cursor,{month:"long",year:"numeric"});
+        header.append(heading);
+        continue;
+      }
+      const arrow=document.createElement("button");
+      arrow.type="button";
+      arrow.textContent=direction<0?"‹":"›";
+      arrow.setAttribute("aria-label",direction<0?"Previous month":"Next month");
+      arrow.disabled=direction<0?visibleMonth<=start:visibleMonth>=end;
+      arrow.onclick=()=>{
+        const next=asDay(visibleMonth+"-01");
+        next.setUTCMonth(next.getUTCMonth()+direction);
+        visibleMonth=ymd(next).slice(0,7);
+        calendarKey=null; render();
+      };
+      header.append(arrow);
+    }
+    const grid=document.createElement("div");
+    grid.className="flower-days";
+    for (const name of ["Su","Mo","Tu","We","Th","Fr","Sa"]) {
+      const label=document.createElement("span");label.textContent=name;grid.append(label);
+    }
+    for(let i=0;i<cursor.getUTCDay();i++)grid.append(document.createElement("span"));
+    while(cursor.getUTCMonth()===month){
+      const day=ymd(cursor);
+      const button=document.createElement("button");
+      button.type="button";
+      button.textContent=String(cursor.getUTCDate());
+      button.disabled=!available(day);
+      button.setAttribute("aria-label",dayText(cursor,{dateStyle:"full"}));
+      button.setAttribute("aria-pressed",String(day===selected.value));
+      button.onclick=()=>{ selected.value=day; render(); };
+      grid.append(button);
+      cursor.setUTCDate(cursor.getUTCDate()+1);
+    }
+    calendar.append(header,grid);
+  }
+
+  function scheduleReady(){
+    if(!policies || !calendar || !online?.schedules)return true;
+    const location=checkoutLocation(), plan=online.schedules[location];
+    const {date:day,time,fulfillment:method}=checkout.elements;
+    const delivery=method.value==="delivery";
+    const now=plan?.now+Math.floor((Date.now()-receivedAt)/1000);
+    const active=Boolean(plan?.calendar);
+    calendar.hidden=!active;
+    checkout.querySelector("[data-date-label]").hidden=active;
+    day.type=active?"hidden":"date";
+    time.removeAttribute("min");time.removeAttribute("max");
+    const expected=[];
+    const identity=[location,method.value,cart.map(i=>[i.product,i.quantity,i.size])];
+    let valid=true, note="";
+    if(active){
+      const today=plan.today;
+      const deadline=delivery?plan.delivery_until:plan.pickup_until;
+      const localMinutes=new Intl.DateTimeFormat("en-GB",{hour:"2-digit",minute:"2-digit",hourCycle:"h23",timeZone:plan.zone});
+      const earliest=new Date(Math.ceil((now+60*plan.lead)/60)*60000);
+      const earliestDate=new Intl.DateTimeFormat("sv-SE",{timeZone:plan.zone}).format(earliest);
+      const minTime=d=>d===earliestDate?localMinutes.format(earliest):"00:00";
+      const available=d=>{
+        const slot=plan.calendar[d];
+        return slot && (slot[0]==="both" || slot[0]===method.value) && (d!==today || now<deadline) &&
+          (delivery || (d>=earliestDate && minTime(d)<slot[2]));
+      };
+      if(day.value && !available(day.value))day.value="";
+      const key=JSON.stringify([...identity,day.value,plan.today,now>=deadline,earliestDate,localMinutes.format(earliest)]);
+      if(key!==calendarKey){
+        calendarKey=key;
+        drawCalendar(plan,day,available);
+      }
+      valid=Boolean(day.value);
+      note=valid?"Requested "+method.value+" · "+dayText(asDay(day.value),{dateStyle:"full"}):"Choose a "+method.value+" date. Unavailable days are crossed out.";
+      if(!delivery && valid){
+        const [,start,end]=plan.calendar[day.value];
+        time.min=start>minTime(day.value)?start:minTime(day.value);
+        const close=asDay(day.value);
+        close.setUTCHours(Number(end.slice(0,2)),Number(end.slice(3))-1);
+        time.max=close.toISOString().slice(11,16);
+        note+=" · Pickup from "+time.min+" until "+end+" (shop time)";
+      }
+      if(delivery && (!day.value || day.value===today)){
+        if(available(today)){
+          if(plan.timer && now<plan.cutoff){
+            const seconds=plan.cutoff-now;
+            const remaining=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+              .map(n=>String(n).padStart(2,"0")).join(":");
+            note+=" · "+remaining+" left to request same-day delivery before "+
+              new Date(plan.cutoff*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:plan.zone,timeZoneName:"short"})+".";
+          }else if(now>=plan.cutoff)note+=" · Past cutoff. Same-day requests are best effort only.";
+          if(day.value===today && plan.same_text){
+            if(!plan.fallback){valid=false;note="Contact the shop to check delivery availability.";}
+            else expected.push(["same_day","Same-day delivery",plan.same_text+" Next available delivery day: "+plan.fallback+"."]);
+          }
+        }else if(plan.fallback)note+=" · Next delivery available "+plan.fallback+".";
+      }
+    }else{calendarKey=null;visibleMonth=null;}
+    message.hidden=!note;
+    message.textContent=note;
+    if(plan?.substitution_text && cart.some(item=>plan.affected.includes(item.product)))
+      expected.push(["substitution","Floral substitution",plan.substitution_text]);
+    const key=JSON.stringify([...identity,day.value,expected]);
+    if(key!==policyKey){
+      policyKey=key;
+      policies.hidden=!expected.length;
+      policies.replaceChildren();
+      const legend=document.createElement("legend");
+      legend.textContent="Order acknowledgments · required";
+      policies.append(legend);
+      requiredChecks=expected.map(([key,title,text])=>{
+        const label=document.createElement("label"), input=document.createElement("input");
+        input.type="checkbox";input.required=true;input.autocomplete="off";input.checked=false;
+        input.onchange=render;
+        const copy=document.createElement("span"), heading=document.createElement("strong");
+        heading.textContent="I accept the "+title.toLowerCase()+" policy";
+        copy.append(heading,document.createElement("br"),text);
+        label.append(input,copy);policies.append(label);
+        return {key,text,input};
+      });
+    }
+    return valid && requiredChecks.every(row=>row.input.checked);
+  }
+  function installSchedule(){
+    if(!calendar || !online?.schedules)return;
+    receivedAt=Date.now();
+    visibleMonth=calendarKey=policyKey=null;
+    checkout.elements.date.onchange=render;
+    clearInterval(scheduleTick);
+    scheduleTick=setInterval(()=>{
+      if(finished){clearInterval(scheduleTick);return;}
+      if(sending || hasPayment())return;
+      const ready=scheduleReady();
+      submit.disabled=!cart.length || !online?.enabled || !quoted || !ready;
+    },1000);
+  }
+
   function render() {
     lines.replaceChildren();
     if (!cart.length) {
@@ -671,7 +831,8 @@
     }
     const recovering = hasPayment();
     submit.formNoValidate = recovering;
-    submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted));
+    const ready = recovering || finished || scheduleReady();
+    submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted || !ready));
     submit.textContent = recovering ? "Check original payment" : online?.demo ? "Place demo order" : online?.sandbox ? "Checkout (sandbox test)" : "Checkout";
     if (estimate) {
       estimate.hidden = !cart.length || finished || recovering;
@@ -693,7 +854,7 @@
     event.preventDefault();
     if (sending || finished) return;
     const recovering = hasPayment();
-    if (!recovering && (!online?.enabled || !quoted || !checkout.reportValidity())) return;
+    if (!recovering && (!online?.enabled || !quoted || !scheduleReady() || !checkout.reportValidity())) return;
     const input = recovering ? null : estimateInput();
     if (!recovering && (!input || JSON.stringify(input) !== lastEstimateInput)) { resetEstimate(); return; }
     const raw = recovering ? null : {...Object.fromEntries(new FormData(checkout)), ...input,
@@ -705,17 +866,29 @@
         if(result?.reference)completePayment(result);
         else { status.textContent="Previous quote released. Review a new payment."; resetEstimate(); }
       }else{
+        if (requiredChecks.length) raw.acknowledgments = Object.fromEntries(requiredChecks.map(
+          ({key,text,input}) => [key,{checked:input.checked,text}]));
         if (tags) raw.campaign_tags = tags;
         const result = generation ? await payment.pay(raw, online, estimateCents) : await payment.pay(raw, online);
         if(result?.reference)completePayment(result);
         else status.textContent="Payment cancelled; no charge submitted.";
       }
-    }catch(error){status.textContent=error.message;}
+    }catch(error){
+      status.textContent=error.message;
+      if(error.scheduleChanged && !hasPayment()){
+        try {
+          const fresh=await payment.context();
+          online={...online,schedules:fresh.schedules||{}};
+          installSchedule();
+        } catch { status.textContent+=" Refresh checkout to review availability."; }
+      }
+    }
     finally{sending=false;render();}
   };
   fulfillment();
   if(payment)payment.context().then(value=>{
     online=value;
+    installSchedule();
     if (value.address_suggestions) {
       for (const group of checkout.querySelectorAll("[data-checkout-address]")) installAddressSuggestions(group);
     }

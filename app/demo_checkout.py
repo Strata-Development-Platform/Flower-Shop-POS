@@ -55,6 +55,7 @@ def submit(pos, raw, client):
         order = sample(raw["generation"], raw.get("recipient_id", 5))
         order.update({k: raw.get(k, "") for k in ("items", "fulfillment", "date", "time", "occasion")})
         order["message"] = message
+        order["acknowledgments"] = raw.get("acknowledgments", {})
         seller = storefront_payments.operator(db, raw.get("location_id"))
         body, totals = storefront_payments.server_checkout(pos, db, order, seller, key)
         if type(raw.get("amount_cents")) is not int or raw["amount_cents"] != totals["amount_cents"]:
@@ -67,7 +68,7 @@ def submit(pos, raw, client):
         shop = pos.read_settings(db, location=seller.location)
         receipt = {k: details[k] for k in ("name", "email", "phone", "recipient", "recipient_phone", "address",
                                           "date", "time", "fulfillment", "message", "occasion")}
-        receipt.update(totals, shop=shop["shop_name"], shop_phone=shop["shop_phone"],
+        receipt.update(totals, acknowledgments=details.get('acknowledgments'), shop=shop["shop_name"], shop_phone=shop["shop_phone"],
                        shop_address=", ".join((shop["shop_addr1"], shop["shop_addr2"])),
                        location=shop["shop_name"], ordered=created, demo=True, reference=key[:12].upper(),
                        items=[dict(name=i["name"], variant=i["variant"], quantity=i["quantity"],
@@ -83,10 +84,17 @@ def queue(pos, db, order, seller, key, body, totals, client):
              for line in body["items"]]
     details = dict(storefront_orders.contacts(order), demo=True, location_id=seller.location,
                    delivery_charge=body["delivery_charge"], items=items, web_order_totals=totals)
+    if body.get("acknowledgments"):
+        details["acknowledgments"] = body["acknowledgments"]
     payload = json.dumps(details, sort_keys=True)
     digest = hashlib.sha256(payload.encode()).hexdigest()
     previous = db.execute("SELECT digest,created_at FROM storefront_requests WHERE request_key=?", (key,)).fetchone()
     if previous:
+        if details.get("acknowledgments"):
+            saved = json.loads(db.execute("SELECT details FROM storefront_requests WHERE request_key=?", (key,)).fetchone()[0])
+            if saved.get("acknowledgments"):
+                details["acknowledgments"]["accepted_at"] = saved["acknowledgments"]["accepted_at"]
+                digest = hashlib.sha256(json.dumps(details, sort_keys=True).encode()).hexdigest()
         if previous["digest"] != digest:
             return storefront_orders.fail("This reference is already in use. Check Web Orders.", 409)
         created = previous["created_at"]

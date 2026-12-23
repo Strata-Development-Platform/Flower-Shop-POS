@@ -20,12 +20,12 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import storefront_marketing
+    from . import storefront_schedule, storefront_marketing
     from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain, validate_billing
 else:
-    import storefront_marketing
+    import storefront_schedule, storefront_marketing
     import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from request_payloads import json_object
     from cardpointe import GatewayUncertain, validate_billing
@@ -48,6 +48,7 @@ def migrate(db):
     db.execute(SCHEMA)
     storefront_marketing.migrate(db)
     db.execute(web_orders.SCHEMA)
+    db.execute("CREATE INDEX IF NOT EXISTS web_decisions_by_order ON web_order_decisions(order_id)")
     web_order_products.migrate(db)
     # All sessions issued before sandbox support were production quotes.
     if "environment" not in {r[1] for r in db.execute("PRAGMA table_info(storefront_payment_sessions)")}:
@@ -268,6 +269,7 @@ def server_checkout(pos,db,raw,u,key,route_token=None):
         raise ValueError("Contact the shop to arrange payment for this order.")
     body["expected_total"]=body["expected_payment_total"]=str(priced.total)
     totals=checkout_totals(pos, priced)
+    storefront_schedule.record(db, u.location, body, raw)
     body["web_order_totals"]=totals
     return body,totals
 
@@ -539,6 +541,7 @@ def receipt_details(pos, db, row):
             "name": body["customer_name"], "email": body["customer_email"], "phone": body.get("sender_phone") or "",
             "fulfillment": "delivery" if body["order_type"] in ("Website / Delivery", "Website / Wire Out") else "pickup",
             "wire_out": bool(body.get("storefront_wire_out")),
+            "acknowledgments": body.get("acknowledgments"),
             "date": body["delivery_date"], "time": body.get("pickup_time") or "",
             "recipient": body.get("recipient_name") or "", "recipient_phone": body.get("recipient_phone") or "",
             "address": body.get("shipping_address") or "", "message": body.get("card_message") or "",
@@ -582,6 +585,9 @@ def receipt_text(receipt):
                        ("Wire-Out service fee", "wire_fee_cents"), ("Card fee", "fee_cents"), ("Tax", "tax_cents"), ("Original card payment", "amount_cents")):
         if key in receipt:
             rows.append(label + ": " + money(receipt[key]))
+    if receipt.get("acknowledgments"):
+        saved = receipt["acknowledgments"]
+        rows.extend(["", "Order acknowledgments · " + saved["accepted_at"], *saved["policies"].values()])
     rows.extend(("", "Questions? Contact the shop: " + receipt["shop_phone"],
                  "Thank you for your order!"))
     return "\n".join(rows)
@@ -656,6 +662,13 @@ async def submit(pos,request,key,secret,token,expiry):
                 if not attempt and token and not quote_matches_catalog(pos, db, body, exclude_hold="card:" + key):
                     return fail("An item or price changed. Review your cart and request a new quote.",409)
                 # Sandbox orders never reserve or consume sellable stock.
+                if not attempt and token and "delivery_date" in body:
+                    try:
+                        storefront_schedule.recheck(db, u.location, body)
+                    except ValueError as exc:
+                        # No attempt or hold exists. Invalidate this unsubmitted quote before releasing the browser.
+                        db.execute("UPDATE storefront_payment_sessions SET expires=0 WHERE request_key=?", (key,))
+                        return response({"error":str(exc), "schedule_changed":True, "request_key":key},409)
                 if mode=="production" and not attempt and token and not body.get("storefront_wire_out"):
                     requested = {}
                     for line in body["items"]:
@@ -721,22 +734,24 @@ def install(pos,storefront):
         if not public(request):
             return fail("Not found.",404)
         stores=[]
+        schedules={}
         site=""
         try:
             with closing(pos.get_db()) as db:
                 if db.execute("SELECT 1 FROM storefront WHERE id=1 AND published IS NOT NULL").fetchone():
                     stores=storefront_orders.locations(db)
+                    schedules=storefront_schedule.context(db, stores)
                 if getattr(pos, "LIVE_DEMO", False):
                     if __package__:
                         from . import demo_checkout
                     else:
                         import demo_checkout
-                    return response(demo_checkout.context(db, stores, request.query_params.get("demo_recipient")))
+                    return response({**demo_checkout.context(db, stores, request.query_params.get("demo_recipient")), **schedules})
             if stores and enabled(pos):
                 site=payment_site(pos)
         except (ValueError,OSError,sqlite3.Error,KeyError):
             site=""
-        return response({"enabled":bool(site),"site":site,"locations":stores,
+        return response({"enabled":bool(site),"site":site,"locations":stores,**schedules,
                          "address_suggestions":bool(stores and pos.google_api_key("places")),
                          "pickup_only":False,"sandbox":bool(site and site.lower().endswith("-uat"))})
 
@@ -790,6 +805,8 @@ def install(pos,storefront):
         try:
             return await run_in_threadpool(create_quote,pos,await json_object(request,20*1024),
                 request.client.host if request.client else None)
+        except storefront_schedule.AvailabilityChanged as exc:
+            return response({"error":str(exc),"schedule_changed":True},400)
         except (ValueError,sqlite3.Error,OSError) as exc:
             return fail(str(exc) if isinstance(exc,ValueError) else "Quote unavailable.",400)
 

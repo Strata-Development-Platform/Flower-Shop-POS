@@ -16,7 +16,10 @@
     const response=await fetch("/checkout/payment/"+endpoint,body===undefined?{}:{
       method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const result=await response.json();
-    if(!response.ok){const error=new Error(result.error||"Online payment unavailable.");error.status=response.status;throw error;}
+    if(!response.ok){const error=new Error(result.error||"Online payment unavailable.");error.status=response.status;
+      error.scheduleChanged=result.schedule_changed===true && (endpoint==="quote" ||
+        (endpoint==="submit" && body?.request_key && result.request_key===body.request_key));
+      throw error;}
     return result;
   }
   function getPending(){
@@ -139,7 +142,8 @@
           const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
           if(!confirmed(result))throw new Error("Payment not confirmed.");
           clear();finish(null,withReceipt(result,saved));
-        }catch(_){
+        }catch(error){
+          if(error.scheduleChanged){clear();finish(error);return;}
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";
           dialog.querySelector(".payment-reference").open=true;
           close.textContent="Close and keep payment reference";

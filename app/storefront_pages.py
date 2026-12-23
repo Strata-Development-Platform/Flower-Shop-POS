@@ -632,7 +632,8 @@ def shop_action(shop, item, preview, products=()):
     if len(choices) > 1:
         _, label, amount = choices[0]
         selected = f'<output data-selected-price aria-live="polite">{esc(label or "Standard")} · {price(amount)}</output>'
-    return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
+    policy = "".join(f'<p class="flower-policy">{esc(note)}</p>' for note in item.get("_policies", []))
+    return policy + (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
             f'<label>Size <select name="size">{purchase_options(item)}</select></label>{selected}'
             + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
@@ -701,6 +702,7 @@ def structured(data, path, section, item):
         def location(row):
             images = product_images(base, row)
             return {**({"image": images} if images else {}),
+                    **({"specialOpeningHoursSpecification": row["_special"]} if row.get("_special") else {}),
                     **({"openingHoursSpecification": weekly_hours(row["weekly_hours"])} if row.get("weekly_hours") else {}),
                     **({"hasMap": directions_url(row)} if row.get("map_mode") != "off" and row.get("address") and row.get("city") else {}),
                     **({"sameAs": [outside(row["profile_url"])]} if outside(row.get("profile_url", "")) else {}),
@@ -1037,7 +1039,8 @@ def checkout_view(data, path, *, demo=False):
 <fieldset><legend>Pickup or delivery</legend>
 <label data-web-location hidden>Store <select name="location_id" disabled></select></label>
 <label>Method <select name="fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></label>
-<label>Requested date <input name="date" type="date" required></label>
+<label data-date-label>Requested date <input name="date" type="date" required></label>
+<div data-schedule-calendar hidden></div><p data-schedule-message hidden></p>
 <label data-pickup>Requested pickup time <input name="time" type="time" required></label>
 <div data-delivery hidden>
 <label>Recipient name <input name="recipient" maxlength="120"></label>
@@ -1048,6 +1051,7 @@ def checkout_view(data, path, *, demo=False):
 <label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
 <label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
 </fieldset>
+<fieldset data-order-ack hidden></fieldset>
 <button class="button" type="submit" disabled>Checkout</button>
 <p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
@@ -1358,6 +1362,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     notices += [external(shop[key.lower()], key) for key in ("Instagram", "Facebook", "Pinterest")]
     notices += [link(path, url_for("pages", row), row["title"]) for row in data["pages"][8:]]
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
+    announcement += "".join(f'<div class="announcement flower-notice">{esc(note)}</div>'
+                            for note in data.get("_notices", []))
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = structured(data, path, section, item) + trail_schema if indexable else ""
     scripts = ""
@@ -1454,6 +1460,9 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer>"""
     else:
         layout = preview_note + announcement + layout
+    for title, lines in data.get("_hours", []):
+        layout += (f'<details class="flower-hours"><summary>{esc(title)}</summary>'
+                   + "".join(f"<div>{esc(line)}</div>" for line in lines) + "</details>")
     tracking = ' data-campaign-tracking="on"' if shop.get("campaign_tracking") and not preview else ""
     theme_style = ""
     if theme:

@@ -252,6 +252,7 @@ app/storefront_marketing.py
 app/storefront_orders.py
 app/storefront_pages.py
 app/storefront_rich.py
+app/storefront_schedule.py
 app/storefront_payments.py
 app/storefront_themes.py
 app/storefront_visitors.py

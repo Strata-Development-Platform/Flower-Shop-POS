@@ -1944,6 +1944,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         <div>
           <h1 id="order-detail-title" tabindex="-1">${orderTitle}</h1>
           <p>${esc(o.pickup_schedule ? "In-Store Pickup" : o.order_type || "Fulfillment")} · ${esc(schedule)}</p>
+          ${o.website_acknowledgments ? `<details><summary>Website policies accepted · ${esc(o.website_acknowledgments.accepted_at)}</summary>
+            ${Object.values(o.website_acknowledgments.policies).map(text=>`<p>${esc(text)}</p>`).join("")}</details>` : ""}
           <div class="bar order-detail-status">
             ${statusBadge(o.detail_status)}
             ${ticketPrintBadge(o)}
@@ -6382,7 +6384,7 @@ async function renderProposalTemplateSettings(selected = "event") {
 }
 const loginThemeSettingKeys = ["login_theme", "login_theme_hemisphere", "login_theme_holidays"];
 const SETTINGS_PANELS = [
-  ["shop", "Shop"], ["notifications", "Notifications"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["shop", "Shop"], ["schedule", "Schedule"], ["notifications", "Notifications"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
   ["website", "Website"],
@@ -7488,6 +7490,163 @@ function bindNotificationSettings(panel) {
   refresh();
 }
 
+async function bindWebsiteSchedule(panel) {
+  const url = "/api/admin/storefront/schedule";
+  const days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+  const modes = {both:"Pickup & delivery", pickup:"Pickup only", delivery:"Delivery only", closed:"Closed / fully booked"};
+  const policies = {strict:"Stop at cutoff", best:"Accept best effort until closing", advance:"Future dates only"};
+  const scopes = {all:"All arrangements", designer:"Designer’s Choice", selected:"Selected products"};
+  const options = (values, selected) => Object.entries(values).map(([key,label]) =>
+    `<option value="${esc(key)}" ${String(selected)===key?"selected":""}>${esc(label)}</option>`).join("");
+  const check = (key,label,on) => `<label><input type="checkbox" name="${key}" ${on?"checked":""}> ${label}</label>`;
+  panel.textContent = "Loading schedules…";
+  let data;
+  try { data = await jget(url); }
+  catch (error) { panel.textContent = error.message; return; }
+  let store = data.stores.find(s => s.id === activeStaff.location) || data.stores[0];
+  if (!store) { panel.textContent = "No active locations."; return; }
+  const hours = (row, title) => `<tr><th scope="row">${esc(title)}</th>
+    <td><select aria-label="${esc(title)} services" name="mode">${options(modes,row.mode)}</select></td>
+    ${["start","end","delivery","pickup"].map((key,i) => `<td><input type="time" required name="${key}"
+      aria-label="${esc(title)} ${["opens","closes","delivery cutoff","pickup cutoff"][i]}" value="${esc(row[key])}"></td>`).join("")}</tr>`;
+  const table = rows => `<div class="table-scroll"><table class="grid"><thead><tr><th>Day</th><th>Available</th>
+    <th>Opens</th><th>Closes</th><th>Delivery cutoff</th><th>Pickup cutoff</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  function draw(feedback="") {
+    const cfg = store.schedule;
+    panel.innerHTML = `<section><h3>Website schedule</h3>
+      <div class="bar"><label>Location <select data-store>${options(Object.fromEntries(data.stores.map(s=>[s.id,s.name])),store.id)}</select></label>
+      <span class="sub">All times in ${esc(store.zone)} · Online ordering stays open for future dates.</span></div>
+      <form autocomplete="off">
+        <h4>Weekly hours</h4>
+        ${check("enabled","Use this schedule on the website",cfg.enabled)}
+        <p class="sub">Check the example hours before enabling. New website orders follow these rules. Existing orders and staff entry stay unchanged.</p>
+        <div data-week>${table(cfg.week.map((row,i)=>hours(row,days[i])).join(""))}</div>
+        <button type="button" class="secondary" data-copy>Copy Monday to Tuesday–Friday</button>
+        <h4>Same-day orders</h4>
+        <div class="bar"><label>Delivery <select name="policy">${options(policies,cfg.policy)}</select></label>
+          ${check("timer","Show delivery countdown",cfg.timer)}
+          ${check("today_pickup","Allow same-day pickup",cfg.today_pickup)}
+          <label>Pickup preparation (minutes) <input type="number" required name="lead" min="0" max="1440" value="${cfg.lead}"></label></div>
+        <h4>Holidays and special dates</h4>
+        <p class="sub">Override weekly hours for a single date or range. Closed dates are unavailable for both methods. Use pickup only to stop deliveries.</p>
+        <div data-exceptions></div>
+        <div class="bar"><button type="button" data-add>Add special schedule</button>
+          <button type="button" data-close class="secondary">Close today</button>
+          <button type="button" data-stop class="secondary">Stop deliveries today</button></div>
+        <h4>Required checkout acknowledgments</h4>
+        <p class="sub">Customers must check each applicable policy before payment. The countdown and best-effort delivery require the same-day policy.</p>
+        ${check("same_day","Same-day delivery disclaimer",cfg.same_day)}
+        <label>Same-day wording<textarea name="same_text" rows="3" required maxlength="800">${esc(cfg.same_text)}</textarea></label>
+        ${check("substitutions","Designer’s Choice and substitution disclaimer",cfg.substitutions)}
+        <label>Applies to <select name="scope">${options(scopes,cfg.scope)}</select></label>
+        <div data-products><label>Products (hold Ctrl or Command to select several)
+          <select multiple size="7" name="products">${data.products.map(p=>`<option value="${esc(p.sku)}" ${cfg.products.includes(p.sku)?"selected":""}>${esc(p.sku)} · ${esc(p.title)}</option>`).join("")}</select></label></div>
+        <p class="sub" data-match>Matches Designer’s Choice in the product title or category. Choose Selected products to specify exact SKUs.</p>
+        <label>Substitution wording<textarea name="substitution_text" rows="3" required maxlength="800">${esc(cfg.substitution_text)}</textarea></label>
+        <div class="bar"><button type="submit">Save schedule</button>
+          ${data.stores.length>1?check("all","Apply these hours, dates and policies to all active locations",false):""}</div>
+        <p role="status"></p>
+      </form></section>`;
+    const get = s => panel.querySelector(s), form = get("form"), f = form.elements;
+    const status = get("[role=status]");
+    status.textContent = feedback;
+    let dirty = false;
+    get("[data-store]").onchange = event => {
+      if (dirty && !confirm("Discard unsaved schedule changes?")) { event.target.value=store.id; return; }
+      store = data.stores.find(s => String(s.id)===event.target.value);
+      draw();
+    };
+    function update() {
+      const forced = f.timer.checked || f.policy.value==="best";
+      if (forced) f.same_day.checked=true;
+      f.same_day.disabled=forced;
+      get("[data-products]").hidden = f.scope.value!=="selected";
+      get("[data-match]").hidden = f.scope.value!=="designer";
+      for (const row of form.querySelectorAll("tbody tr")) {
+        const mode=row.querySelector("select").value;
+        for (const input of row.querySelectorAll("input")) {
+          input.disabled=mode==="closed" || (input.name==="delivery" && mode==="pickup") || (input.name==="pickup" && mode==="delivery");
+        }
+      }
+    }
+    function add(row) {
+      const box=document.createElement("fieldset");
+      box.innerHTML=`<legend>Special schedule</legend>
+        <div class="bar"><label>Holiday or event <input required maxlength="80" name="name" value="${esc(row.name)}"></label>
+        <label>From <input type="date" name="first" required value="${esc(row.first)}"></label>
+        <label>Through <input type="date" name="last" required value="${esc(row.last)}"></label>
+        ${check("annual","Repeat annually",row.annual)}</div>
+        ${table(hours(row,"Special"))}
+        <label>Banner message (optional)<input name="notice" maxlength="400" value="${esc(row.notice)}"></label>
+        <div class="bar"><label>Show days in advance <input name="announce" type="number" min="0" max="90" required value="${row.announce}"></label>
+        <button class="secondary" type="button">Remove special schedule</button></div>`;
+      box.querySelector("button").onclick=()=>{box.remove();dirty=true;};
+      box.querySelector("[name=first]").onchange=e=>{
+        const end=box.querySelector("[name=last]");
+        if (end.value<e.target.value) end.value=e.target.value;
+      };
+      get("[data-exceptions]").append(box);
+    }
+    cfg.exceptions.forEach(add);
+    const values = root => Object.fromEntries([...root.querySelectorAll("input,select")].map(input=>
+      [input.name,input.type==="checkbox"?input.checked:input.type==="number"?input.valueAsNumber:input.value]));
+    const weekdays = () => [...form.querySelectorAll("[data-week] tbody tr")];
+    get("[data-copy]").onclick=()=>{
+      const monday=values(weekdays()[0]);
+      for(const row of weekdays().slice(1,5))for(const input of row.querySelectorAll("input,select"))input.value=monday[input.name];
+      update();dirty=true;
+    };
+    for (const [button,title] of [["add",""],["close","Closed today"],["stop","Deliveries full"]]) {
+      get("[data-"+button+"]").onclick=()=>{
+        const weekday=(new Date(store.today+"T12:00:00Z").getUTCDay()+6)%7;
+        const regular=values(weekdays()[weekday]);
+        add({...regular,mode:button==="stop" && ["both","pickup"].includes(regular.mode)?"pickup":"closed",
+          first:store.today,last:store.today,name:title,notice:"",annual:false,announce:0});
+        f.enabled.checked=true;
+        dirty=true;update();
+        get("[data-exceptions]").lastChild.querySelector("input").focus();
+      };
+    }
+    update();
+    form.oninput=()=>{dirty=true;status.textContent="Unsaved changes";};
+    form.onchange=update;
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const targets=f.all?.checked?data.stores:[store];
+      if (targets.length>1 && !confirm("Replace the schedules and policies at all active locations?")) return;
+      const schedule={week:weekdays().map(values), exceptions:[...get("[data-exceptions]").children].map(values),
+        products:[...f.products.selectedOptions].map(option=>option.value),lead:f.lead.valueAsNumber};
+      for(const key of ["enabled","today_pickup","timer","same_day","substitutions"])schedule[key]=f[key].checked;
+      for(const key of ["policy","scope","same_text","substitution_text"])schedule[key]=f[key].value;
+      const selected=store.id;
+      const controls=[...panel.querySelectorAll("button,input,textarea,select")].filter(input=>!input.disabled);
+      controls.forEach(input=>input.disabled=true);
+      status.textContent="Saving…";
+      try {
+        const change={schedule,targets:Object.fromEntries(targets.map(s=>[s.id,s.revision]))};
+        let result=await jpost(url,change,"PUT");
+        while(result.conflicts){
+          const count=result.conflicts.length;
+          const sample=result.conflicts.slice(0,12).join("\n")+(count>12?"\n…":"");
+          if(!confirm(count+" existing ticket(s) fall outside these hours. They will keep their original dates.\n\n"+sample+"\n\nSave this website schedule?")){
+            controls.forEach(input=>input.disabled=false);
+            status.textContent="Schedule unchanged. Review these tickets before saving. "+result.conflicts.join(" • ");
+            return;
+          }
+          result=await jpost(url,{...change,reviewed:result.review},"PUT");
+        }
+        data=result;
+        store=data.stores.find(s=>s.id===selected);
+        draw("Schedule saved. Website checkout uses the updated settings.");
+      } catch(error) {
+        controls.forEach(input=>input.disabled=false);
+        status.textContent=error.message;
+      }
+    };
+  }
+  draw();
+}
+
 async function renderSettings() {
   const rows = await jget("/api/settings");
   if (state.tab !== "settings") return;
@@ -7507,6 +7666,7 @@ async function renderSettings() {
     <p class="sub">Running build <code>${esc(byKey.build_revision?.value || "Unavailable")}</code></p>
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
       `<button type="button" class="tab" data-settings-tab="${key}" aria-controls="settings-${key}">${esc(label)}</button>`).join("")}</nav>
+    <div id="settings-schedule" data-settings-panel="schedule" hidden></div>
     <div id="settings-notifications" data-settings-panel="notifications" hidden>${notificationSettings(byKey)}</div>
     <div id="settings-designers" data-settings-panel="designers" hidden>
     <section id="order-designer-settings"><h3>Order designers</h3>
@@ -7643,6 +7803,7 @@ async function renderSettings() {
   const tabs = [...$("#view").querySelectorAll("[data-settings-tab]")];
   const panels = [...$("#view").querySelectorAll("[data-settings-panel]")];
   const loadPanel = {
+    schedule: () => bindWebsiteSchedule($("#settings-schedule")),
     notifications: () => bindNotificationSettings($("#settings-notifications")),
     designers: () => bindOrderDesigners($("#order-designer-settings")),
     printing: () => {
