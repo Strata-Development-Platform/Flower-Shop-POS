@@ -4,9 +4,10 @@ const {chromium} = require("playwright");
 const {readFileSync} = require("node:fs");
 
 const thisWeek = {start_day:"2027-01-04",end_day:"2027-01-10",current:"2027-01-04",
-  previous:"2026-12-28",next:null,days:[],paid:0};
+  previous:"2026-12-28",next:null,days:[],worked:0,paid:0};
 const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.current,
-  previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",paid:15300}],paid:15300};
+  previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",worked:14400,paid:15300}],
+  worked:14400,paid:15300};
 
 async function androidTimeclock(t, standalone=false) {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
@@ -347,12 +348,13 @@ print(json.dumps({
   assert.ok(await next.isDisabled());
   await previous.click();
   await page.getByText("Mon Dec 28").waitFor();
-  assert.equal(await page.locator("#total").textContent(),"4h 15m");
+  assert.equal(await page.locator("#total").textContent(),"4h 00m worked · 4h 15m paid");
+  assert.deepEqual(await page.locator("#days td").allTextContents(), ["4h 00m","4h 15m"]);
   assert.deepEqual(submitted["/timeclock/api/week"], {nonce:"temporary",week:lastWeek.start_day});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await next.click();
   await page.getByText("Mon Dec 28").waitFor({state:"detached"});
-  assert.equal(await page.locator("#total").textContent(),"0h 00m");
+  assert.equal(await page.locator("#total").textContent(),"0h 00m worked · 0h 00m paid");
   await previous.click();
   await page.getByRole("button",{name:"This week"}).click();
   await page.locator("#total",{hasText:"0h 00m"}).waitFor();
@@ -360,6 +362,8 @@ print(json.dumps({
   await page.getByRole("button",{name:"Clock in",exact:true}).click();
   await page.getByText(/Clock in saved/).waitFor();
   assert.equal(await page.locator("#week-range").textContent(),"");
+  assert.equal(await page.locator("#total").textContent(),"");
+  assert.equal(await page.locator("#days").textContent(),"");
   assert.equal(submitted["/timeclock/api/verify"].username,"demo-clock");
   assert.equal(submitted["/timeclock/api/punch"].location,2);
   assert.equal(submitted["/timeclock/api/punch"].gps,undefined);
