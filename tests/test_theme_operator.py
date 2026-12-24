@@ -316,3 +316,161 @@ class DeploymentTest(HostFixture):
             self.assertEqual(self.fixture.owner.get(ROOT).status_code, 503)
         self.assertEqual(self.fixture.client().get(ROOT).status_code, 403)
         self.assertEqual(self.fixture.owner.post(op.COMMAND).status_code, 403)
+
+
+class HiddenPageTest(unittest.TestCase):
+    """A normal installed POS can manage private themes without a separate service."""
+    def setUp(self):
+        from app import storefront_operator
+        self.operator = storefront_operator
+        self.fixture = test_locations.LocationTest("runTest")
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.pos, self.client = self.fixture.main, self.fixture.owner
+        self.enterContext(patch.dict(os.environ, {"POS_DB": self.pos.DB, "POS_STOREFRONT_PUBLIC": "0",
+                                               "POS_STOREFRONT_DESIGN": "garden", "POS_DEMO": "0"}))
+        for key in ("POS_STOREFRONT_ORIGIN", "POS_STOREFRONT_THEME_DIR", "POS_THEME_OPERATOR_FILE", "STRATA_THEME_CONSOLE_FILE"):
+            os.environ.pop(key, None)
+        self.enterContext(patch.object(storefront_operator, "authenticate", return_value=True))
+        self.headers = {"origin": ORIGIN}
+        self.zip = package()
+        self.selection = {"action": "save", "hosting": "1", "design": "studio"}
+        self.upload_url = ROOT + "/install"
+
+    def login(self):
+        response = self.client.post(ROOT, headers=self.headers, data={"action": "view", "username": op.USERNAME})
+        self.assertEqual(response.status_code, 303, response.text)
+        self.assertEqual(response.headers["location"], ROOT)
+        for flag in (self.operator.LOCAL_COOKIE, "Secure", "HttpOnly", "SameSite=strict", "Max-Age=900"):
+            self.assertIn(flag, response.headers["set-cookie"])
+        return self.client.get(ROOT)
+
+    def upload(self, archive=None, address=ORIGIN, fingerprint=None):
+        archive = self.zip if archive is None else archive
+        return self.client.post(self.upload_url, headers=self.headers,
+                                data={"address": address, "fingerprint": fingerprint or digest(archive)},
+                                files={"package": ("approved.zip", archive, "application/zip")})
+
+    def test_install_and_assign_with_all_bundled_choices_but_no_publication(self):
+        page = self.client.get(ROOT)
+        self.assertIn("Open management", page.text)
+        self.assertNotIn("Assigned design", page.text)
+        self.assertIn("no-store", page.headers["cache-control"])
+        page = self.login()
+        self.assertIn("Install a private theme", page.text)
+        self.assertNotIn("All shops", page.text)
+        self.assertIn('value="garden" selected', page.text)
+        self.assertIn('value="0" selected', page.text)
+        self.assertIn('value="virginia-heritage"', page.text)
+        self.assertNotIn('value="studio"', page.text)
+        ready = self.upload()
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertIn("Installed studio", ready.text)
+        self.assertIn('value="garden" selected', ready.text)
+        self.assertIn('value="studio"', ready.text)
+        self.assertIn('value="virginia-heritage"', ready.text)
+        self.assertIn('value="0" selected', ready.text)
+        self.assertEqual(self.upload().status_code, 400)
+        response = self.client.post(ROOT, data=self.selection, headers=self.headers)
+        self.assertIn("Hosting settings saved.", response.text)
+        self.assertIn('value="studio" selected', self.client.get(ROOT).text)
+        with closing(self.pos.get_db()) as db:
+            self.assertEqual(storefront.design_key(db), "studio")
+            self.assertTrue(storefront.hosting_available(db))
+            self.assertFalse(storefront.live_enabled(db))
+            self.assertEqual({row[0] for row in db.execute("SELECT field FROM audit_log WHERE tbl='storefront' AND actor=?",
+                                                          (op.USERNAME,))},
+                             {"theme_zip_sha256", "operator_storefront_design", "operator_storefront_hosting"})
+        self.assertIn("Private preview", self.client.get("/api/admin/storefront/preview/").text)
+        # The operator's site pin survives a new browser session but not a change of installation.
+        other = Path(self.pos.DB).with_name("other.sqlite")
+        other.touch()
+        for settings in ({"POS_DB": str(other)}, {"POS_STOREFRONT_ORIGIN": OTHER},
+                         {"POS_STOREFRONT_ORIGIN": ""}, {"POS_DEMO": "live"}):
+            with self.subTest(settings=settings), patch.dict(os.environ, settings):
+                self.assertNotIn("studio", dict(self.operator.available_themes()))
+                with self.assertRaises(ValueError):
+                    self.operator.storefront_themes.load("studio")
+        with patch.dict(os.environ, {"POS_STOREFRONT_ORIGIN": OTHER}):
+            self.assertEqual(self.client.post(ROOT, data=self.selection, headers=self.headers).status_code, 400)
+            self.assertNotIn("Private preview", self.client.get("/api/admin/storefront/preview/").text)
+        with closing(self.pos.get_rw()) as db, db:
+            storefront.set_activation(db, True)
+        self.client.post(ROOT, headers=self.headers, data={**self.selection, "hosting": "0", "design": "garden"})
+        with closing(self.pos.get_db()) as db:
+            self.assertFalse(storefront.activation_enabled(db))
+            self.assertEqual(storefront.design_key(db), "garden")
+
+    def test_private_upload_needs_independent_approval_matching_installation_and_manifest(self):
+        self.login()
+        for fields in ({"fingerprint": "f"*64}, {"fingerprint": "bad"}, {"address": OTHER},
+                       {"archive": package(origin=OTHER)}, {"archive": package(engine="1")},
+                       {"archive": package(key="garden")}, {"archive": package(template="bad layout")}):
+            with self.subTest(fields=tuple(fields)):
+                self.assertEqual(self.upload(**fields).status_code, 400)
+        self.assertIsNone(theme_upload.local_target()[1])
+        self.assertNotIn("studio", dict(self.operator.available_themes()))
+        with patch.dict(os.environ, {"POS_STOREFRONT_ORIGIN": OTHER}):
+            self.assertEqual(self.upload().status_code, 400)
+            self.assertNotIn('name="package"', self.client.get(ROOT).text)
+        with patch.dict(os.environ, {"POS_STOREFRONT_ORIGIN": ORIGIN}):
+            self.assertEqual(self.upload().status_code, 200)
+        self.assertEqual(theme_upload.local_target()[1], ORIGIN)
+        self.assertNotIn("studio", dict(self.operator.storefront_themes.DEMO_THEMES))
+        with patch.dict(os.environ, {"POS_THEME_OPERATOR_FILE": "invalid"}):
+            self.assertEqual(self.client.get(ROOT).status_code, 503)
+            self.assertEqual(self.upload().status_code, 403)
+            self.assertEqual(self.client.post(ROOT, headers=self.headers, data=self.selection).status_code, 403)
+
+    def test_operator_session_is_bound_to_admin_and_origin_with_expiry_and_logout(self):
+        self.assertEqual(self.fixture.client().get(ROOT).status_code, 403)
+        self.assertEqual(self.upload().status_code, 403)
+        self.assertEqual(self.client.post(ROOT, headers=self.headers, data=self.selection).status_code, 403)
+        self.login()
+        cookie = self.client.cookies.get(self.operator.LOCAL_COOKIE)
+        for headers in ({}, {"origin": OTHER}, {"origin": ORIGIN, "sec-fetch-site": "same-site"}):
+            self.assertEqual(self.client.post(ROOT, data=self.selection, headers=headers).status_code, 403)
+        second = self.fixture.client()
+        second.post("/login", data={"username": "admin", "password": "owner password long"})
+        second.cookies.set(self.operator.LOCAL_COOKIE, cookie)
+        self.assertIn("Open management", second.get(ROOT).text)
+        self.assertEqual(second.post(self.upload_url, headers=self.headers).status_code, 403)
+        with patch.object(self.operator.time, "time", return_value=time.time()+950):
+            self.assertEqual(self.upload().status_code, 403)
+            self.assertIn("Open management", self.client.get(ROOT).text)
+        self.assertEqual(self.client.post(ROOT, data={"action": "logout"}, headers=self.headers).status_code, 303)
+        self.client.cookies.set(self.operator.LOCAL_COOKIE, cookie)
+        self.assertIn("Open management", self.client.get(ROOT).text)
+        self.assertEqual(self.upload().status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/storefront").status_code, 200)
+
+    def test_install_leaves_existing_live_design_and_host_managed_files_untouched(self):
+        self.operator.manage(self.pos, "save", "1", "virginia-heritage")
+        with closing(self.pos.get_rw()) as db, db:
+            storefront.set_activation(db, True)
+        page = self.login()
+        self.assertIn('value="virginia-heritage" selected', page.text)
+        self.assertIn('value="1" selected', page.text)
+        self.assertEqual(self.upload().status_code, 200)
+        self.assertEqual(self.upload(package(key="second-studio")).status_code, 200)
+        with closing(self.pos.get_db()) as db:
+            self.assertTrue(storefront.live_enabled(db))
+            self.assertEqual(storefront.design_key(db), "virginia-heritage")
+        root, _ = theme_upload.local_target()
+        other = root.parent / "managed"
+        (other / "managed-design").mkdir(parents=True)
+        with patch.dict(os.environ, {"POS_STOREFRONT_THEME_DIR": str(other)}):
+            self.assertEqual(self.upload(package(key="managed-design")).status_code, 400)
+            self.assertFalse((root / "managed-design").exists())
+            self.assertIn("studio", dict(self.operator.available_themes()))
+
+    def test_existing_control_panel_does_not_require_an_upload_folder(self):
+        with patch.dict(os.environ, {"POS_DB": ""}):
+            page = self.login()
+            self.assertNotIn('name="package"', page.text)
+            saved = self.client.post(ROOT, headers=self.headers,
+                                     data={"action": "save", "hosting": "1", "design": "atelier"})
+            self.assertIn('value="atelier" selected', saved.text)
+            self.assertIn('value="1" selected', saved.text)
+            with closing(self.pos.get_db()) as db:
+                self.assertFalse(storefront.live_enabled(db))

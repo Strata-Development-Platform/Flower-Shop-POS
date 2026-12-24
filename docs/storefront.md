@@ -56,14 +56,33 @@ Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-o
 
 ## Hosting and design assignment
 
+### Hidden hosting page
+
+Use the shop's hidden `/api/operator/website` page to enable hosting and set the theme. The standard installation works without another service, a new account or per-shop enrollment. The page stays out of navigation and is unavailable on demo installations.
+
+1. Sign in to the intended shop as a POS administrator over HTTPS and open `/api/operator/website` on that same domain.
+2. Verify the address before entering the existing hosting operator credentials. Choose **Open management**. A separate 15-minute operator session is tied to this browser's POS session and this site. Keep credentials out of chat, URLs and logs.
+3. For an existing design, choose **Assigned design** and set **Hosting availability** to **Available** or **Off**. Choose **Save hosting settings**, then **Sign out**. This ends operator access and leaves the POS session open.
+4. In **Settings → Website**, preview the saved draft, publish and explicitly enable the site when ready. Making hosting available does not activate a site. Changing a live site's design takes effect immediately. Turning hosting off takes the site offline and clears activation. Record the previous design before saving so it can be reselected.
+
+#### Install a private design on the same page
+
+An authorized operator can use **Install a private theme** before step 3. Open the page at the approved storefront address. On the first install, enter the approved HTTPS origin if the host has not already set `POS_STOREFRONT_ORIGIN`. Choose the original ZIP and paste the SHA-256 supplied independently by the person who reviewed the package. Choose **Install theme**. Check the confirmation and select the new design under **Assigned design**. Installation alone does not change the assignment, hosting or publication.
+
+The POS checks the operator's address, the browser origin, any configured origin, the restricted manifest and the exact ZIP fingerprint. Packages must use `design-id/theme.json`, the `1-restricted` contract and a new design ID. Limits are 16 MiB compressed and 32 MiB expanded. The POS validates the design before making it available. Keep the original approved files private.
+
+The standard installer provides a persistent `POS_DB` outside the application. The first successful install creates a private directory named after that database with the suffix `.storefront-themes`. Keep it with this installation, outside the web root and separate from POS backups. Its fixed storefront address is independent of request headers, aliases, editable website settings and restored databases. A conflicting service origin blocks access. Existing bundled designs or the configured `POS_STOREFRONT_THEME_DIR` remain available alongside uploads. Release updates leave the data directory in place.
+
+Hosts that explicitly set `POS_THEME_OPERATOR_FILE` keep their central-console workflow. They never accept local operator credentials or uploads, including when enrollment is invalid. To migrate a local installation to that workflow, provision any assigned private design in the enrolled theme directory first.
+
 ### Assign Virginia Heritage
 
 1. Deploy the release containing `themes/virginia-heritage`. If the server uses a custom theme directory, install that package there as well.
-2. Open the intended shop in the Strata console or use its legacy hosting controls, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
+2. Open the shop's hidden hosting page, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
 3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Assign an optional cover photo under Categories. Otherwise the theme selects a product photo, avoiding repeated images when possible and checking child collections if needed. All collections remain accessible through the catalog.
 4. Check the featured order, locations, hours, custom pages and links in **Preview saved draft**. Verify the public address, redirects, delivery and checkout configuration before publishing and enabling the website. Staff continue at `/pos`. To revert the design, reassign the previous one on the operator page.
 
-### Central Strata theme deployment
+### Optional central Strata theme deployment
 
 Use **one** dedicated Strata console for the fleet. The only new sign-in is `strata-admin` on this console. Its password verifier, signing key, session database and shop list stay on the central host. Enrolled shops receive the public verification key, the console origin and their own ZIP approvals. They have no operator password. The console has no staff, customer, order, payment or website publishing routes.
 
@@ -109,15 +128,7 @@ Run `python -m src.configure_theme_operator reset` **only on the console** to ro
 
 On the individual POS, use `python -m src.configure_theme_operator approve --sha256 REVIEWED_ZIP_SHA256` or `python -m src.configure_theme_operator revoke --sha256 REVIEWED_ZIP_SHA256`. These change future upload permissions for that installation only. Removing an approval leaves already installed files and assignments in place.
 
-### Legacy hosting controls
-
-Installations without `POS_THEME_OPERATOR_FILE` retain their previous sign-in and have no browser upload capability.
-
-An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
-
-Enabling hosting does not publish or activate the website. Save and preview the draft, publish it, and explicitly enable it in Settings > Website. Disabling hosting also clears the website activation so that re-enabling hosting cannot unexpectedly make it public. Shop content, the domain address and custom pages remain in the website editor. DNS, HTTPS certificates and reverse proxy configuration remain server-hosting tasks.
-
-The built-in operator credential is shared across installations and must be treated as sensitive; access also requires a POS administrator session and HTTPS. No password or other credential should be placed in a URL or log.
+### Manual hosting configuration
 
 Set `POS_STOREFRONT_PUBLIC=1` on the customer’s POS instance to make hosting available and point the shop’s HTTPS domain at the instance. A shop administrator explicitly enables the storefront in POS when ready. Set `POS_STOREFRONT_DESIGN` to the assigned built-in design ID (`garden` or `atelier`). The assigned design is read from hosting configuration and shown in the editor. Additional external designs can be installed by the hosting team without changing POS source. See the theme contract below. Customers edit content within the assigned design.
 
@@ -188,7 +199,7 @@ Keep each private package outside the source repository, release bundle and demo
 }
 ```
 
-Set the operator-controlled `POS_STOREFRONT_ORIGIN` for the service and for validation, installation, rollback and desktop management. The hostname must match a listed HTTPS origin exactly, ignoring case, port 443 and a trailing slash. Wildcards, paths, other ports and empty lists fail validation. A missing or unapproved installation origin hides the design and blocks its templates, styles and files even if a database already assigns it. Older POS versions reject the restricted contract. Ordinary version 1 packages continue to work without an origin.
+For command-line installation or a centrally enrolled shop, set the operator-controlled `POS_STOREFRONT_ORIGIN` for the service and for validation, installation, rollback and desktop management. The hostname must match a listed HTTPS origin exactly, ignoring case, port 443 and a trailing slash. Wildcards, paths, other ports and empty lists fail validation. A missing or unapproved installation origin hides the design and blocks its templates, styles and files even if a database already assigns it. Older POS versions reject the restricted contract. Ordinary version 1 packages continue to work without an origin.
 
 Only a trusted hosting operator should be able to change the package or service environment. To authorize another installation, explicitly add its canonical HTTPS origin to the private manifest, review the branding and reinstall there. Redirect aliases, the request host and the editable website URL never grant access. Remove an assignment and its package when retiring a design, and purge cached assets. As with any published storefront, visitors can see the images and styles served to their browser.
 

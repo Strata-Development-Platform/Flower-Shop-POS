@@ -53,6 +53,33 @@ def _check_access(manifest):
     check_installation(manifest, os.environ.get("POS_STOREFRONT_ORIGIN"))
 
 
+def local_root():
+    """Private uploads live beside the installed POS database, outside updates and content backups."""
+    db = os.environ.get("POS_DB")
+    if (not db or "POS_THEME_OPERATOR_FILE" in os.environ or os.getenv("POS_DEMO") in ("1", "live")
+            or "STRATA_THEME_CONSOLE_FILE" in os.environ):
+        return None
+    database = Path(db).resolve()
+    if not database.is_file() or database.is_relative_to(Path(__file__).resolve().parents[1]):
+        return None
+    root = database.with_name(database.name + ".storefront-themes")
+    if root.is_symlink() or root.exists() and (not root.is_dir() or root.stat().st_mode & 0o077):
+        raise ThemeUnavailable("Check the private theme folder and its permissions.")
+    return root
+
+
+def local_origin(root):
+    """Only an authenticated operator may pin this address. An environment override must agree."""
+    pin = root / "installation.txt"
+    if not pin.exists() and not pin.is_symlink():
+        return None
+    host = _origin_host(read_file(root, pin.name, 512).decode("ascii"))
+    if not host or ("POS_STOREFRONT_ORIGIN" in os.environ
+                    and _origin_host(os.environ["POS_STOREFRONT_ORIGIN"]) != host):
+        raise ThemeUnavailable("The private themes belong to a different storefront.")
+    return "https://" + host
+
+
 def check_installation(manifest, configured_origin):
     # A separate contract makes older releases reject restricted packages too.
     if manifest["engine_version"] == "1":
@@ -89,7 +116,7 @@ def text_file(root, name):
 
 
 class Theme:
-    def __init__(self, root, key, *, manifest=None):
+    def __init__(self, root, key, *, manifest=None, local_installation=None):
         self.root = root
         if manifest is None:
             try:
@@ -101,7 +128,12 @@ class Theme:
                 or not isinstance(manifest.get("name"), str) or not manifest["name"].strip()
                 or not isinstance(manifest.get("version"), str) or not manifest["version"].strip()):
             raise ValueError("Incompatible storefront theme manifest.")
-        _check_access(manifest)
+        if local_installation is None:
+            _check_access(manifest)
+        else:
+            if manifest["engine_version"] != "1-restricted":
+                raise ThemeUnavailable("Private uploads require a restricted manifest.")
+            check_installation(manifest, local_installation)
         self.label = manifest["name"][:100]
         self.version = manifest["version"][:40]
         self.templates = manifest.get("templates", {})
@@ -174,15 +206,27 @@ def load_demo(key):
 
 
 def load(key):
+    if not isinstance(key, str) or len(key) > 80 or not ID.fullmatch(key):
+        raise ValueError("The hosting service has not assigned a valid storefront design.")
     directory = os.environ.get("POS_STOREFRONT_THEME_DIR")
     if not directory and key in BUNDLED:
         directory = str(Path(__file__).resolve().parent.parent / "themes")
-    if not directory or not isinstance(key, str) or len(key) > 80 or not ID.fullmatch(key):
-        raise ValueError("The hosting service has not assigned a valid storefront design.")
-    root = Path(directory).resolve() / key
-    if root.resolve() != root or not root.is_dir():
-        raise ValueError("The assigned storefront theme is unavailable.")
-    return Theme(root, key)
+    if directory:
+        root = Path(directory).resolve() / key
+        if root.is_symlink():
+            raise ValueError("The assigned storefront theme is unavailable.")
+        if root.is_dir():
+            return Theme(root, key)
+    if key not in BUNDLED and key not in {"garden", "atelier"} and key not in dict(DEMO_THEMES):
+        try:
+            local = local_root()
+            if local and (local / key).is_dir() and not (local / key).is_symlink():
+                origin = local_origin(local)
+                if origin:
+                    return Theme(local / key, key, local_installation=origin)
+        except OSError as exc:
+            raise ThemeUnavailable("The private design is unavailable.") from exc
+    raise ValueError("The assigned storefront theme is unavailable.")
 
 
 def safe_fragment(value):

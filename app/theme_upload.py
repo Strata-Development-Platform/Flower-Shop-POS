@@ -1,4 +1,5 @@
 """Install an explicitly approved new design using the POS package validator."""
+from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -20,6 +21,56 @@ else:
 MAX_ZIP = 16 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
 RELEASE = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class LocalApproval:
+    directory: Path
+    origin: str
+    approved: frozenset
+
+
+def local_target():
+    root = themes.local_root()
+    if not root:
+        raise ValueError("Local uploads require a persistent POS database outside the release.")
+    pinned = themes.local_origin(root)
+    if "POS_STOREFRONT_ORIGIN" in os.environ:
+        host = themes._origin_host(os.environ["POS_STOREFRONT_ORIGIN"])
+        if not host:
+            raise ValueError("Check the configured storefront address.")
+        pinned = "https://" + host
+    return root, pinned
+
+
+def install_local(payload, *, address, fingerprint, browser_origin, current):
+    # The hosting operator supplies the approved address and fingerprint independently
+    # of the ZIP. Neither request headers nor editable shop data grant approval.
+    root, pinned = local_target()
+    host = themes._origin_host(address)
+    if not host or host != themes._origin_host(browser_origin) or (pinned and pinned != "https://" + host):
+        raise ValueError("Open this page on the approved storefront address and check the address entered.")
+    origin = "https://" + host
+    approval = LocalApproval(root, origin, frozenset([fingerprint]))
+    key, _ = inspect_package(payload, origin, approval.approved)
+    external = os.environ.get("POS_STOREFRONT_THEME_DIR")
+    if external and ((Path(external) / key).exists() or (Path(external) / key).is_symlink()):
+        raise ValueError("This design ID is already managed by the host.")
+    if root.exists():
+        if themes.local_origin(root) != origin:
+            raise ValueError("Check the existing private theme directory and its storefront address.")
+        return install_zip(approval, payload, current=current)
+
+    # Stage the first design and the operator's immutable site binding together.
+    # The rename cannot replace another successful initial install (a nonempty directory).
+    with tempfile.TemporaryDirectory(prefix=".theme-install-", dir=root.parent) as temp:
+        staging = Path(temp)
+        result = install_zip(LocalApproval(staging, origin, approval.approved), payload, current=current)
+        (staging / "installation.txt").write_text(origin, encoding="ascii")
+        if themes.local_root() != root or root.exists():
+            raise ValueError("The installation folder changed. Reopen management.")
+        staging.rename(root)
+    return result
 
 
 def check_archive(archive, origin):
