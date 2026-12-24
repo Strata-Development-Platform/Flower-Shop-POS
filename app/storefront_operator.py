@@ -3,33 +3,26 @@ from contextlib import closing
 from hashlib import pbkdf2_hmac
 from hmac import compare_digest
 from html import escape
+import json
 import os
 from pathlib import Path
 import sqlite3
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from jinja2 import Environment, StrictUndefined
+from jwt import InvalidTokenError
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import UploadFile
 
 if __package__:
     from . import staff, storefront, storefront_themes, theme_operator, theme_upload
-    from .request_payloads import bounded_multipart
+    from .request_payloads import bounded_body
 else:
     import staff, storefront, storefront_themes, theme_operator, theme_upload
-    from request_payloads import bounded_multipart
+    from request_payloads import bounded_body
 
 OPERATOR_DIGEST = "d5c9f502376c1396240b64117c5b5381cde2a4e93b3b651cfe4543c86d0482ee"
-ROOT = "/api/operator/website"
-OPERATOR_PAGE = Environment(autoescape=True, undefined=StrictUndefined).from_string(
-    (Path(__file__).parent / "templates" / "theme-operator.html").read_text(encoding="utf-8"))
-PRIVATE_HEADERS = {
-    "Cache-Control": "private, no-store", "Referrer-Policy": "same-origin",
-    "X-Robots-Tag": "noindex, nofollow", "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; "
-                               "base-uri 'none'; frame-ancestors 'none'",
-}
+ROOT = theme_operator.ROOT
+PRIVATE_HEADERS = theme_operator.HEADERS
 
 
 def authenticate(username, password):
@@ -87,13 +80,6 @@ def page(hosting=None, design=None, themes=None, message=""):
     return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Website hosting management</title></head><body><main><h1>Website hosting management</h1>' + status + '<form method="post" action="' + ROOT + '"><label>Operator username <input name="username" autocomplete="username" required></label><label>Operator password <input name="password" type="password" autocomplete="current-password" required></label>' + controls + '</form></main></body></html>', headers={"Cache-Control":"no-store", "X-Robots-Tag":"noindex, nofollow", "Content-Security-Policy":"default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
 
 
-def operator_page(account, dashboard=None, message="", status=200):
-    return HTMLResponse(OPERATOR_PAGE.render(
-        origin=account.origin, root=ROOT, message=message, dashboard=dashboard,
-        approved=len(account.approved), username=theme_operator.USERNAME,
-    ), status_code=status, headers=PRIVATE_HEADERS)
-
-
 def install_package(pos, account, payload):
     with closing(pos.get_db()) as db:
         current = storefront.design_key(db)
@@ -103,83 +89,61 @@ def install_package(pos, account, payload):
     return key
 
 
+def execute_command(pos, account, action, body):
+    installed = None
+    if action == "install":
+        installed = install_package(pos, account, body)
+    if action == "save":
+        selection = json.loads(body)
+        if (not isinstance(selection, dict) or set(selection) != {"design", "hosting"}
+                or not isinstance(selection["design"], str)):
+            raise ValueError("Choose a design and hosting setting.")
+        state = manage(pos, "save", selection["hosting"], selection["design"], actor=theme_operator.USERNAME)
+    else:
+        state = manage(pos, "view", None, None)
+    hosting, design, themes = state
+    return {"origin": account.origin, "hosting": hosting, "design": design,
+            "themes": themes, "approved": sorted(account.approved), "installed": installed}
+
+
 def install(pos):
-    async def standard(request, *, upload=False):
-        try:
-            return await portal(request, upload=upload)
-        except (sqlite3.Error, OSError, ValueError, RecursionError):
-            return JSONResponse({"error": "Check the host's operator configuration."}, 503, headers=PRIVATE_HEADERS)
+    def denied():
+        return JSONResponse({"error": "Access denied."}, 403, headers=PRIVATE_HEADERS)
 
-    async def portal(request, *, upload):
-        denied = JSONResponse({"error": "Access denied."}, 403, headers=PRIVATE_HEADERS)
-        if pos.DEMO_MODE or getattr(pos, "LIVE_DEMO", False) or request.url.scheme != "https":
-            return denied
-        account = await run_in_threadpool(theme_operator.read_account)
-        if storefront_themes._origin_host(str(request.base_url)) != storefront_themes._origin_host(account.origin):
-            return denied
-        if request.method == "POST" and (
-                request.headers.get("origin") != str(request.base_url).rstrip("/")
-                or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
-            return denied
-        token = request.cookies.get(theme_operator.COOKIE)
-        signed_in = await run_in_threadpool(theme_operator.valid_session, account, token)
-        if request.method == "GET" and not signed_in:
-            return operator_page(account)
-        form = {}
-        if request.method == "POST" and not upload:
-            form = await pos.credential_form(request)
-        action = form.get("action")
-        if action == "login":
-            client = request.client.host if request.client else "unknown"
-            if not await run_in_threadpool(pos.reserve_auth_attempt, "theme-operator:" + client):
-                return operator_page(account, message="Too many attempts. Try again later.", status=429)
-            if not await run_in_threadpool(account.accepts, form.get("username"), form.get("password")):
-                return operator_page(account, message="Operator credentials were not accepted.", status=401)
-            session = await run_in_threadpool(theme_operator.start_session, account, token)
-            response = RedirectResponse(ROOT, 303, headers=PRIVATE_HEADERS)
-            response.set_cookie(theme_operator.COOKIE, session, secure=True, httponly=True,
-                                samesite="strict", max_age=theme_operator.LIFETIME)
-            return response
-        if not signed_in or (request.method == "POST" and not upload and (
-                account != await run_in_threadpool(theme_operator.read_account)
-                or not await run_in_threadpool(theme_operator.valid_session, account, token))):
-            return denied
-        if action == "logout":
-            await run_in_threadpool(theme_operator.end_session, account, token)
-            response = RedirectResponse(ROOT, 303, headers=PRIVATE_HEADERS)
-            response.delete_cookie(theme_operator.COOKIE, secure=True, httponly=True, samesite="strict")
-            return response
-        message, status = "", 200
+    def unavailable():
+        return JSONResponse({"error": "Check the shop's theme enrollment."}, 503, headers=PRIVATE_HEADERS)
+
+    async def enrollment(request):
+        if (not theme_operator.enabled() or pos.DEMO_MODE or getattr(pos, "LIVE_DEMO", False)
+                or request.url.scheme != "https"):
+            return None
+        account = await run_in_threadpool(theme_operator.read_enrollment)
+        if theme_operator.origin(str(request.base_url)) == account.origin:
+            return account
+
+    @pos.app.post(theme_operator.COMMAND, include_in_schema=False)
+    async def operator_command(request: Request):
+        # No browser cookies or staff passwords authorize this server-to-server endpoint.
         try:
-            if upload:
-                async with bounded_multipart(request, theme_upload.MAX_ZIP + 65536, max_files=1) as fields:
-                    file = fields.get("package")
-                    if not isinstance(file, UploadFile):
-                        raise ValueError("Choose a theme ZIP to install.")
-                    payload = await file.read(theme_upload.MAX_ZIP + 1)
-                if (not await run_in_threadpool(theme_operator.valid_session, account, token)
-                        or account != await run_in_threadpool(theme_operator.read_account)):
-                    return denied
-                key = await run_in_threadpool(install_package, pos, account, payload)
-                message = f"Installed {key}. Select it below to assign it. The current design is unchanged."
-            elif request.method == "POST":
-                if action != "save":
-                    return denied
-                await run_in_threadpool(manage, pos, "save", form.get("hosting"), form.get("design"),
-                                        actor=theme_operator.USERNAME)
-                message = "Hosting settings saved."
-        except ValueError as exc:
-            message, status = str(exc), 400
+            account = await enrollment(request)
+            if not account:
+                return denied()
+            claims = theme_operator.verify_command(account, request.headers.get("authorization", ""))
+        except (InvalidTokenError, ValueError, TypeError, RecursionError, OverflowError):
+            return denied()
         except OSError:
-            message, status = "Check the private package and theme directory permissions.", 500
-        dashboard = await run_in_threadpool(manage, pos, "view", None, None)
-        return operator_page(account, dashboard, message, status)
-
-    @pos.app.post(ROOT + "/themes", include_in_schema=False)
-    async def install_theme(request: Request):
-        if not theme_operator.enabled():
-            return JSONResponse({"error": "Access denied."}, 403, headers=PRIVATE_HEADERS)
-        return await standard(request, upload=True)
+            return unavailable()
+        action = claims["action"]
+        body = bytes(await bounded_body(request, theme_upload.MAX_ZIP if action == "install" else 2048))
+        try:
+            if not await run_in_threadpool(theme_operator.consume_command, account, claims, body):
+                return denied()
+            result = await run_in_threadpool(execute_command, pos, account, action, body)
+        except (ValueError, RecursionError):
+            return JSONResponse({"error": "Check the package or design selection."}, 400, headers=PRIVATE_HEADERS)
+        except (OSError, sqlite3.Error):
+            return unavailable()
+        return JSONResponse(result, headers=PRIVATE_HEADERS)
 
     def allowed(request):
         user = staff.CURRENT.get()
@@ -188,7 +152,14 @@ def install(pos):
     @pos.app.get(ROOT, include_in_schema=False)
     async def website_operator_page(request: Request):
         if theme_operator.enabled():
-            return await standard(request)
+            try:
+                account = await enrollment(request)
+            except (OSError, ValueError, RecursionError):
+                return unavailable()
+            if not account:
+                return denied()
+            target = account.issuer + ROOT + "/shops/" + storefront_themes._origin_host(account.origin)
+            return RedirectResponse(target, 303, headers=PRIVATE_HEADERS)
         if not allowed(request):
             return JSONResponse({"error":"Access denied."}, 403)
         return page()
@@ -196,7 +167,7 @@ def install(pos):
     @pos.app.post(ROOT, include_in_schema=False)
     async def website_operator_action(request: Request):
         if theme_operator.enabled():
-            return await standard(request)
+            return denied()
         if not allowed(request):
             return JSONResponse({"error":"Access denied."}, 403)
         if not await run_in_threadpool(pos.reserve_auth_attempt, request.client.host if request.client else None):

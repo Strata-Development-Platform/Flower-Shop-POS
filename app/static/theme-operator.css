@@ -24,3 +24,11 @@ button { background: #155540; border: 1px solid #155540; font-weight: 600; color
 button.secondary { background: transparent; color: #155540; }
 button:hover { color: #fff; background: #0b3b2b; }
 :focus-visible { outline: 3px solid #14736b; outline-offset: 3px; }
+h1, .shop { overflow-wrap: anywhere; }
+header { gap: .75rem; }
+header button { white-space: nowrap; }
+a { color: #155540; font-weight: 600; }
+.back { display: inline-block; margin-bottom: 1.5rem; }
+.shop { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem; text-decoration: none; border-top: 1px solid #d7e1da; }
+.shop:hover { background: #eff6f2; }
+.account { margin-top: 1rem; }

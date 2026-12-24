@@ -257,6 +257,7 @@ app/storefront_schedule.py
 app/storefront_payments.py
 app/storefront_themes.py
 app/storefront_visitors.py
+app/theme_console.py
 app/theme_operator.py
 app/theme_upload.py
 app/templates/credits-footer.html

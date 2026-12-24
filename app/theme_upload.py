@@ -22,7 +22,7 @@ MAX_EXPANDED = 32 * 1024 * 1024
 RELEASE = Path(__file__).resolve().parents[1]
 
 
-def unpack(archive, folder):
+def check_archive(archive, origin):
     members = archive.infolist()
     if len(members) > 180 or sum(m.file_size for m in members) > MAX_EXPANDED:
         raise ValueError("The theme archive exceeds its file or size limit.")
@@ -50,10 +50,32 @@ def unpack(archive, folder):
         raise ValueError("Choose a unique external design folder matching its design ID.")
     if manifest.get("engine_version") != "1-restricted":
         raise ValueError("Browser installation requires a private design with approved origins.")
-    themes._check_access(manifest)
+    themes.check_installation(manifest, origin)
+    return key
+
+
+def inspect_package(payload, origin, approved, *, folder=None):
+    """Check at the console before transmission and independently at the POS before extraction."""
+    if not payload or len(payload) > MAX_ZIP:
+        raise ValueError("Choose a theme ZIP up to 16 MiB.")
+    digest = sha256(payload).hexdigest()
+    if digest not in approved:
+        raise ValueError("This ZIP has not been approved by the host for this installation.")
+    try:
+        with ZipFile(BytesIO(payload)) as archive:
+            key = check_archive(archive, origin)
+            if folder is not None:
+                unpack(archive, folder / key)
+            return key, digest
+    except (BadZipFile, NotImplementedError, UnicodeError, RecursionError, json.JSONDecodeError,
+            zlib.error, EOFError) as exc:
+        raise ValueError("Check the theme ZIP and its manifest.") from exc
+
+
+def unpack(archive, source):
     # Top-level notes, previews and licences are never copied into the service.
-    source = folder / key
-    for entry in members:
+    key = source.name
+    for entry in archive.infolist():
         if entry.is_dir() or not entry.filename.startswith(key + "/"):
             continue
         name = entry.filename[len(key)+1:]
@@ -67,26 +89,14 @@ def unpack(archive, folder):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as output:
             output.write(archive.read(entry))
-    return source
 
 
 def install_zip(account, payload, *, current=None):
-    if not payload or len(payload) > MAX_ZIP:
-        raise ValueError("Choose a theme ZIP up to 16 MiB.")
-    digest = sha256(payload).hexdigest()
-    if digest not in account.approved:
-        raise ValueError("This ZIP has not been approved by the host for this installation.")
     # The CLI validator changes its process environment while checking public pages.
     # Run it in isolation so simultaneous staff/guest requests never see staging files.
     with tempfile.TemporaryDirectory(prefix=".operator-upload-", dir=account.directory) as temp:
-        try:
-            with ZipFile(BytesIO(payload)) as archive:
-                source = unpack(archive, Path(temp))
-        except themes.ThemeUnavailable:
-            raise
-        except (BadZipFile, NotImplementedError, UnicodeError, RecursionError, json.JSONDecodeError,
-                zlib.error, EOFError) as exc:
-            raise ValueError("Check the theme ZIP and its manifest.") from exc
+        key, digest = inspect_package(payload, account.origin, account.approved, folder=Path(temp))
+        source = Path(temp) / key
         if source.name == current:
             raise ValueError("This design ID is already assigned. Choose a new design ID.")
         if (account.directory / source.name).exists():

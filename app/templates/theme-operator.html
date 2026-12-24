@@ -3,26 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Theme deployment · FlowerShop POS</title>
+  <title>{% if shop %}{{ shop }} · {% endif %}Theme deployment · Strata</title>
   <link rel="stylesheet" href="/static/theme-operator.css">
 </head>
 <body>
   <header>
-    <strong>FlowerShop POS</strong>
-    {% if dashboard %}
+    <strong>Strata · FlowerShop POS</strong>
+    {% if signed_in %}
     <form method="post" action="{{ root }}">
       <input type="hidden" name="action" value="logout">
       <button class="secondary">Sign out</button>
     </form>
     {% endif %}
   </header>
-  <main{% if not dashboard %} class="signin"{% endif %}>
-    <p class="kicker">Hosting operator</p>
+  <main{% if not signed_in %} class="signin"{% endif %}>
+    {% if shop %}
+    <a class="back" href="{{ root }}">← All shops</a>
+    <p class="kicker">Selected storefront</p>
+    <h1>{{ shop.removeprefix('https://') }}</h1>
+    <p class="site">Changes on this page apply only to this shop.</p>
+    {% else %}
+    <p class="kicker">Strata operator</p>
     <h1>Theme deployment</h1>
     <p class="site">{{ origin }}</p>
+    {% endif %}
     {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
-    {% if not dashboard %}
-    <form class="panel" method="post" action="{{ root }}">
+    {% if not signed_in %}
+    <form class="panel" method="post" action="{{ target }}">
       <input type="hidden" name="action" value="login">
       <label>Username
         <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
@@ -31,15 +38,28 @@
         <input type="password" name="password" autocomplete="current-password" maxlength="256" required>
       </label>
       <button>Sign in</button>
-      <p>Use the hosting account for this shop. Your session lasts 15 minutes.</p>
+      <p>Sign in once to manage enrolled storefronts. Your session lasts 15 minutes.</p>
     </form>
+    {% elif not shop %}
+    <section class="panel">
+      <h2>Choose a shop</h2>
+      <nav aria-label="Enrolled storefronts">
+      {% for host in shops %}
+        <a class="shop" href="{{ root }}/shops/{{ host }}">{{ host }} <span aria-hidden="true">→</span></a>
+      {% else %}
+        <p>No shops enrolled. Add a storefront to the Strata console to get started.</p>
+      {% endfor %}
+      </nav>
+    </section>
+    {% elif not dashboard %}
+    <a href="{{ target }}">Reload this shop</a>
     {% else %}
-    {% set hosting, design, themes = dashboard %}
+    {% set hosting, design, themes = dashboard.hosting, dashboard.design, dashboard.themes %}
     <div class="columns">
-      <form class="panel" method="post" enctype="multipart/form-data" action="{{ root }}/themes">
+      <form class="panel" method="post" enctype="multipart/form-data" action="{{ target }}/themes">
         <h2>Install a theme</h2>
         <p>Choose the original private ZIP approved for this shop. Installation leaves the assigned design unchanged.</p>
-        {% if approved %}
+        {% if dashboard.approved %}
         <label>Theme ZIP · Up to 16 MiB
           <input type="file" name="package" accept=".zip,application/zip" required>
         </label>
@@ -48,7 +68,7 @@
         <p class="notice">The host needs to approve a package before you can upload it.</p>
         {% endif %}
       </form>
-      <form class="panel" method="post" action="{{ root }}">
+      <form class="panel" method="post" action="{{ target }}">
         <h2>Assign a design</h2>
         <input type="hidden" name="action" value="save">
         <label>Assigned design
@@ -69,8 +89,8 @@
         <button>Save hosting settings</button>
       </form>
     </div>
-    <p>Signed in as {{ username }} · Theme and hosting controls only</p>
     {% endif %}
+    {% if signed_in %}<p class="account">Signed in as {{ username }} · Theme and hosting controls only</p>{% endif %}
   </main>
 </body>
 </html>

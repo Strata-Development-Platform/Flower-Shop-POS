@@ -1,25 +1,36 @@
-"""Hosting login and private ZIP integration on an isolated POS."""
-from contextlib import closing
+"""Central console, isolated shop enrollments and end-to-end private theme checks."""
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import stat
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
 import test_locations
-from app import storefront, storefront_operator, theme_operator, theme_upload
-from src.configure_theme_operator import configure
+from app import storefront, theme_console as hub, theme_operator as op, theme_upload
+from src.configure_theme_operator import configure_console, configure_shop
 
 ORIGIN = "https://pos.example.test"
-ROOT = storefront_operator.ROOT
-UPLOAD = ROOT + "/themes"
-HEADERS = {"origin": ORIGIN}
+OTHER = "https://second.example.test"
+STRATA = "https://themes.example.test"
+ROOT = op.ROOT
+HEADERS = {"origin": STRATA}
+
+
+def dashboard(origin):
+    return ROOT + "/shops/" + origin.removeprefix("https://")
 
 
 def package(*, origin=ORIGIN, key="studio", engine="1-restricted", extra="", template="<h1>Private preview</h1>"):
@@ -44,41 +55,61 @@ def digest(data):
 
 class HostFixture(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.file = root / "secrets" / "operator.json"
-        self.themes = root / "themes"
-        self.enterContext(patch.dict(os.environ, {
-            "POS_THEME_OPERATOR_FILE": str(self.file), "POS_STOREFRONT_THEME_DIR": str(self.themes),
-            "POS_STOREFRONT_ORIGIN": ORIGIN, "POS_STOREFRONT_DESIGN": "garden", "POS_STOREFRONT_PUBLIC": "0"}))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.file = self.root / "first" / "enrollment.json"
+        self.themes = self.root / "first" / "themes"
+        self.config = self.root / "central" / "console.json"
         self.password = secrets.token_urlsafe(32)
         self.zip = package()
-        configure("init", [digest(self.zip)], prompt=lambda _: self.password)
+        self.enterContext(patch.dict(os.environ, {"STRATA_THEME_CONSOLE_FILE": str(self.config)}))
+        os.environ.pop("POS_THEME_OPERATOR_FILE", None)
+        _, self.public = configure_console("init", origin=STRATA, prompt=lambda _: self.password)
+        for shop in (ORIGIN, OTHER):
+            configure_console("add-shop", shop=shop)
+        self.account = hub.read_console()
+        self.environments = {}
+        for shop, name in [(ORIGIN, "first"), (OTHER, "second")]:
+            self.environments[shop] = {
+                "POS_THEME_OPERATOR_FILE": str(self.root / name / "enrollment.json"),
+                "POS_STOREFRONT_THEME_DIR": str(self.root / name / "themes"),
+                "POS_STOREFRONT_ORIGIN": shop, "POS_STOREFRONT_DESIGN": "garden", "POS_STOREFRONT_PUBLIC": "0"}
+            with self.shop_env(shop):
+                configure_shop("enroll", [digest(self.zip)] if shop == ORIGIN else [],
+                               console=STRATA, public_key=self.public)
+
+    @contextmanager
+    def shop_env(self, shop):
+        with patch.dict(os.environ, self.environments[shop]):
+            del os.environ["STRATA_THEME_CONSOLE_FILE"]
+            yield
 
 
 class ProvisioningTest(HostFixture):
-    def test_private_configuration_and_rotation(self):
-        account = theme_operator.read_account()
+    def setUp(self):
+        super().setUp()
+        self.enterContext(self.shop_env(ORIGIN))
+
+    def test_shop_gets_only_the_public_key_and_its_own_approvals(self):
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
-        self.assertNotIn(self.password, self.file.read_text())
-        self.assertTrue(account.accepts(theme_operator.USERNAME, self.password))
-        self.assertFalse(account.accepts("staff", self.password))
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertNotIn(self.password, self.config.read_text())
+        self.assertEqual(set(json.loads(self.file.read_text())),
+                         {"origin", "directory", "issuer", "public_key", "approved"})
+        account = op.read_enrollment()
+        self.assertEqual(account.public_key, self.public)
+        self.assertEqual(account.issuer, STRATA)
+        self.assertNotIn(self.account.key.private_bytes_raw().hex(), self.file.read_text())
         with self.assertRaises(ValueError):
-            configure("init", [])
+            configure_shop("enroll", [], console=STRATA, public_key=self.public)
         with self.assertRaises(ValueError):
-            configure("reset", [], prompt=lambda _: "short")
-        with self.assertRaises(ValueError):
-            configure("approve", ["invalid"])
-        token = theme_operator.start_session(account)
-        configure("revoke", [digest(self.zip)])
-        new = theme_operator.read_account()
-        self.assertFalse(new.approved)
-        self.assertFalse(theme_operator.valid_session(new, token))
-        configure("approve", [digest(self.zip)])
-        self.assertEqual(theme_operator.read_account().approved, account.approved)
-        self.assertFalse(theme_operator.valid_session(theme_operator.read_account(), token))
+            configure_shop("approve", ["invalid"])
+        configure_shop("revoke", [digest(self.zip)])
+        self.assertFalse(op.read_enrollment().approved)
+        configure_shop("approve", [digest(self.zip)])
+        self.assertEqual(op.read_enrollment().approved, account.approved)
         self.file.chmod(0o644)
         with self.assertRaises(ValueError):
-            theme_operator.read_account()
+            op.read_enrollment()
 
     def test_rejects_mismatched_host_or_unsafe_storage(self):
         for env in ({"POS_STOREFRONT_ORIGIN": "https://other.example.test"},
@@ -87,7 +118,7 @@ class ProvisioningTest(HostFixture):
                     {"POS_THEME_OPERATOR_FILE": str(self.themes / "secrets.json")},
                     {"POS_THEME_OPERATOR_FILE": "relative/operator.json"}):
             with self.subTest(env=env), patch.dict(os.environ, env), self.assertRaises(ValueError):
-                theme_operator.read_account()
+                op.read_enrollment()
 
     def test_even_approved_archives_must_be_safe_private_and_valid(self):
         link = ZipInfo("studio/assets/link.css")
@@ -96,8 +127,8 @@ class ProvisioningTest(HostFixture):
                  package(extra=link), package(extra="../file"), package(extra="/absolute"),
                  package(extra="studio/assets/Studio.css"), package(extra="studio/assets/script.js"),
                  package(key="garden"), package(key="sunlit-florist"), package(template="missing heading")]
-        configure("approve", list(map(digest, cases)))
-        account = theme_operator.read_account()
+        configure_shop("approve", list(map(digest, cases)))
+        account = op.read_enrollment()
         for i, data in enumerate(cases):
             with self.subTest(case=i), self.assertRaises(ValueError):
                 theme_upload.install_zip(account, data)
@@ -109,96 +140,179 @@ class ProvisioningTest(HostFixture):
         self.assertFalse((self.themes.parent / "file").exists())
 
 
-class ThemeLoginTest(HostFixture):
+class ConsoleTest(HostFixture):
+    def setUp(self):
+        super().setUp()
+        self.client = TestClient(hub.app, base_url=STRATA, follow_redirects=False)
+        self.credentials = dict(action="login", username=op.USERNAME, password=self.password)
+
+    def login(self, target=ROOT):
+        response = self.client.post(target, data=self.credentials, headers=HEADERS)
+        self.assertEqual(response.status_code, 303, response.text)
+        self.assertEqual(response.headers["location"], target)
+        for flag in (hub.COOKIE, "Secure", "HttpOnly", "SameSite=lax", "Max-Age=900", "Path=/"):
+            self.assertIn(flag, response.headers["set-cookie"])
+        return self.client.cookies.get(hub.COOKIE)
+
+    def test_one_password_rotation_logout_and_expiry_across_all_shops(self):
+        first = self.login()
+        token = self.login()
+        self.assertFalse(hub.session_valid(self.account, first))
+        with patch("app.theme_console.time.time", return_value=time.time()+950):
+            self.assertFalse(hub.session_valid(self.account, token))
+        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data={"action": "logout"}).status_code, 303)
+        self.assertFalse(hub.session_valid(self.account, token))
+        self.login()
+        new = secrets.token_urlsafe(32)
+        _, public = configure_console("reset", prompt=lambda _: new)
+        self.assertEqual(public, self.public)
+        for shop in self.account.shops:
+            self.assertIn('autocomplete="current-password"', self.client.get(dashboard(shop)).text)
+        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=self.credentials).status_code, 401)
+        self.credentials["password"] = new
+        self.login()
+        self.assertIn(dashboard(OTHER), self.client.get(ROOT).text)
+        configure_console("remove-shop", shop=OTHER)
+        self.assertNotIn(dashboard(ORIGIN), self.client.get(ROOT).text)
+        self.login()
+        self.assertEqual(self.client.get(dashboard(OTHER)).status_code, 403)
+
+    def test_console_isolation_origin_and_throttling(self):
+        form = self.client.get(ROOT)
+        self.assertEqual(form.status_code, 200)
+        self.assertIn('autocomplete="username"', form.text)
+        self.assertIn('autocomplete="current-password"', form.text)
+        self.assertIn("no-store", form.headers["cache-control"])
+        self.assertNotIn(dashboard(ORIGIN), form.text)
+        self.assertEqual(self.client.get("/static/theme-operator.css").status_code, 200)
+        self.assertEqual(self.client.get("http://themes.example.test" + ROOT).status_code, 403)
+        self.assertEqual(self.client.get(ORIGIN + ROOT).status_code, 403)
+        for headers in ({}, {"origin": ORIGIN}, {**HEADERS, "sec-fetch-site": "same-site"}):
+            self.assertEqual(self.client.post(ROOT, headers=headers, data=self.credentials).status_code, 403)
+        with patch.object(hub.auth_throttle, "reserve", return_value=False):
+            self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=self.credentials).status_code, 429)
+        self.login()
+        self.assertEqual(self.client.get("/api/admin/storefront").status_code, 404)
+        with patch.object(hub, "HTTPSConnection") as connection:
+            self.assertEqual(self.client.get(ROOT + "/shops/unknown.example.test").status_code, 403)
+            connection.assert_not_called()
+            connection.return_value.getresponse.return_value.status = 307
+            self.assertEqual(self.client.get(dashboard(ORIGIN)).status_code, 502)
+            self.assertEqual(connection.call_count, 1)
+        self.config.unlink()
+        self.assertEqual(self.client.get(ROOT).status_code, 503)
+
+
+class DeploymentTest(HostFixture):
+    login = ConsoleTest.login
+
     def setUp(self):
         super().setUp()
         self.fixture = test_locations.LocationTest("runTest")
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
-        self.client = self.fixture.client()
-        self.main, self.admin = self.fixture.main, self.fixture.owner
-        self.credentials = dict(action="login", username=theme_operator.USERNAME, password=self.password)
+        self.main = self.fixture.main
+        self.databases = {ORIGIN: self.main.DB, OTHER: str(self.root / "other.sqlite")}
+        with closing(sqlite3.connect(self.main.DB)) as db, closing(sqlite3.connect(self.databases[OTHER])) as second:
+            db.backup(second)
+        self.client = TestClient(hub.app, base_url=STRATA, follow_redirects=False)
+        self.credentials = dict(action="login", username=op.USERNAME, password=self.password)
+        self.calls = []
+        fixture = self
 
-    def login(self):
-        response = self.client.post(ROOT, data=self.credentials, headers=HEADERS)
-        self.assertEqual(response.status_code, 303, response.text)
-        self.assertEqual(response.headers["location"], ROOT)
-        cookie = response.headers["set-cookie"]
-        for flag in (theme_operator.COOKIE, "Secure", "HttpOnly", "SameSite=strict", "Max-Age=900", "Path=/"):
-            self.assertIn(flag, cookie)
-        return self.client.cookies.get(theme_operator.COOKIE)
+        class LocalHTTPS:
+            def __init__(self, host, timeout):
+                self.shop = "https://" + host
 
-    def upload(self, client, data):
-        return client.post(UPLOAD, headers=HEADERS, files={"package": ("theme.zip", data, "application/zip")})
+            def request(self, method, path, body, headers):
+                fixture.assertEqual((method, path), ("POST", op.COMMAND))
+                fixture.assertEqual(set(headers), {"Authorization", "Content-Type"})
+                fixture.calls.append((self.shop, body))
+                self.response = fixture.command(self.shop, headers["Authorization"], body)
 
-    def test_operator_can_install_assign_and_preview_without_activating(self):
-        form = self.client.get(ROOT)
-        self.assertEqual(form.status_code, 200)
-        self.assertIn('autocomplete="username"', form.text)
-        self.assertIn('autocomplete="current-password"', form.text)
-        self.assertNotIn('name="package"', form.text)
-        self.assertIn("no-store", form.headers["cache-control"])
-        self.assertEqual(self.client.get("/static/theme-operator.css").status_code, 200)
-        self.login()
-        self.assertEqual(self.client.get("/api/admin/storefront").status_code, 403)
-        self.assertEqual(self.upload(self.admin, self.zip).status_code, 403)
-        self.assertEqual(self.upload(self.client, self.zip + b"x").status_code, 400)
-        response = self.upload(self.client, self.zip)
+            def getresponse(self):
+                self.status = self.response.status_code
+                return self
+
+            def read(self, limit):
+                return self.response.content[:limit]
+
+            def close(self):
+                pass
+
+        self.enterContext(patch.object(hub, "HTTPSConnection", LocalHTTPS))
+
+    def command(self, shop, auth, body=b""):
+        with self.shop_env(shop), patch.object(self.main, "DB", self.databases[shop]):
+            client = TestClient(self.main.app, base_url=shop, follow_redirects=False)
+            return client.post(op.COMMAND, headers={"authorization": auth}, content=body)
+
+    def upload(self, shop, payload):
+        return self.client.post(dashboard(shop) + "/themes", headers=HEADERS,
+                                files={"package": ("theme.zip", payload, "application/zip")})
+
+    def test_one_login_two_shops_restricted_upload_assignment_audit_and_preview(self):
+        with self.shop_env(ORIGIN):
+            redirect = self.fixture.client().get(ROOT)
+            self.assertEqual(redirect.headers["location"], STRATA + dashboard(ORIGIN))
+        self.login(dashboard(ORIGIN))
+        self.assertIn('name="package"', self.client.get(dashboard(ORIGIN)).text)
+        self.assertNotIn('name="package"', self.client.get(dashboard(OTHER)).text)
+        self.assertEqual(self.upload(ORIGIN, self.zip + b"x").status_code, 400)
+        # Even an erroneous second host approval cannot change a restricted manifest.
+        with self.shop_env(OTHER):
+            configure_shop("approve", [digest(self.zip)])
+        self.assertEqual(self.upload(OTHER, self.zip).status_code, 400)
+        self.assertFalse(any(body for shop, body in self.calls))
+        self.assertEqual(self.command(OTHER, "Bearer " + op.sign_command(
+            self.account, OTHER, "install", self.zip), self.zip).status_code, 400)
+        response = self.upload(ORIGIN, self.zip)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("Installed studio", response.text)
         self.assertIn('value="garden" selected', response.text)
-        installed = self.themes / "studio"
-        self.assertEqual(sorted(p.name for p in installed.rglob("*") if p.is_file()),
+        self.assertEqual(sorted(p.name for p in (self.themes / "studio").rglob("*") if p.is_file()),
                          ["home.html", "studio.css", "theme.json"])
-        self.assertEqual(self.upload(self.client, self.zip).status_code, 400)
+        self.assertEqual(self.upload(ORIGIN, self.zip).status_code, 400)
         self.assertFalse((self.themes / ".previous").exists())
-        data = dict(action="save", hosting="1", design="studio")
-        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data={**data, "design":"unknown"}).status_code, 400)
-        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=data).status_code, 200)
-        with closing(self.main.get_db()) as db:
+        selection = dict(action="save", hosting="1", design="studio")
+        self.assertEqual(self.client.post(dashboard(ORIGIN), headers=HEADERS, data=selection).status_code, 200)
+        other = self.client.get(dashboard(OTHER))
+        self.assertNotIn("studio", other.text)
+        self.assertIn('value="garden" selected', other.text)
+        self.assertNotEqual(self.client.post(dashboard(OTHER), headers=HEADERS, data=selection).status_code, 200)
+        with closing(sqlite3.connect(self.databases[OTHER])) as db:
+            self.assertEqual(storefront.design_key(db), "garden")
+            self.assertFalse(storefront.hosting_available(db))
+        with self.shop_env(ORIGIN), closing(self.main.get_db()) as db:
             self.assertEqual(storefront.design_key(db), "studio")
             self.assertTrue(storefront.hosting_available(db))
             self.assertFalse(storefront.activation_enabled(db))
             self.assertFalse(storefront.live_enabled(db))
-            events = db.execute("SELECT field FROM audit_log WHERE tbl='storefront' AND actor=?",
-                                (theme_operator.USERNAME,)).fetchall()
+            events = db.execute("SELECT field FROM audit_log WHERE tbl='storefront' AND actor=?", (op.USERNAME,))
             self.assertEqual({r[0] for r in events},
                              {"operator_storefront_design", "operator_storefront_hosting", "theme_zip_sha256"})
-        self.assertIn("Private preview", self.admin.get("/api/admin/storefront/preview/").text)
+            self.assertIn("Private preview", self.fixture.owner.get("/api/admin/storefront/preview/").text)
 
-    def test_login_origin_isolation_throttling_and_fail_closed_config(self):
-        self.assertEqual(self.client.get("http://pos.example.test" + ROOT).status_code, 403)
-        self.assertEqual(self.client.get("https://other.example.test" + ROOT).status_code, 403)
-        for headers in ({}, {"origin": "https://other.example.test"}, {**HEADERS, "sec-fetch-site": "same-site"}):
-            self.assertEqual(self.client.post(ROOT, headers=headers, data=self.credentials).status_code, 403)
-        wrong = {**self.credentials, "password": secrets.token_urlsafe()}
-        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=wrong).status_code, 401)
-        with patch.object(self.main, "reserve_auth_attempt", return_value=False):
-            self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=self.credentials).status_code, 429)
-        self.assertEqual(self.upload(self.client, self.zip).status_code, 403)
+    def test_commands_are_bound_to_one_shop_action_body_and_use(self):
+        auth = "Bearer " + op.sign_command(self.account, ORIGIN, "view", b"")
+        self.assertEqual(self.command(OTHER, auth).status_code, 403)
+        self.assertEqual(self.command(ORIGIN, auth, b"changed").status_code, 403)
+        self.assertEqual(self.command(ORIGIN, auth).status_code, 200)
+        self.assertEqual(self.command(ORIGIN, auth).status_code, 403)
+        for console in (replace(self.account, origin="https://different.example.test"),
+                        replace(self.account, key=Ed25519PrivateKey.generate())):
+            other = "Bearer " + op.sign_command(console, ORIGIN, "view", b"")
+            self.assertEqual(self.command(ORIGIN, other).status_code, 403)
+        with patch("app.theme_operator.time.time", return_value=time.time()-100):
+            old = "Bearer " + op.sign_command(self.account, ORIGIN, "view", b"")
+        self.assertEqual(self.command(ORIGIN, old).status_code, 403)
         with patch.object(self.main, "LIVE_DEMO", True):
-            self.assertEqual(self.client.get(ROOT).status_code, 403)
-        self.file.unlink()
-        self.assertEqual(self.admin.get(ROOT).status_code, 503)
-        with patch.dict(os.environ):
-            del os.environ["POS_THEME_OPERATOR_FILE"]
-            self.assertEqual(self.upload(self.admin, self.zip).status_code, 403)
-            self.assertEqual(self.client.get(ROOT).status_code, 403)
-
-    def test_expiration_logout_and_host_reset_invalidate_sessions(self):
-        first = self.login()
-        token = self.login()
-        account = theme_operator.read_account()
-        self.assertFalse(theme_operator.valid_session(account, first))
-        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data={"action": "logout"}).status_code, 303)
-        self.assertFalse(theme_operator.valid_session(account, token))
-        token = self.login()
-        with patch("app.theme_operator.time.time", return_value=10**10):
-            self.assertFalse(theme_operator.valid_session(account, token))
-        new_password = secrets.token_urlsafe(32)
-        configure("reset", [], prompt=lambda _: new_password)
-        self.assertEqual(self.upload(self.client, self.zip).status_code, 403)
-        self.assertEqual(self.client.post(ROOT, headers=HEADERS, data=self.credentials).status_code, 401)
-        self.credentials["password"] = new_password
-        self.login()
-        self.assertIn('name="package"', self.client.get(ROOT).text)
+            self.assertEqual(self.command(ORIGIN, auth).status_code, 403)
+        with self.shop_env(ORIGIN):
+            self.assertEqual(self.fixture.owner.post(op.COMMAND, content=self.zip).status_code, 403)
+            self.assertEqual(self.fixture.owner.post(ROOT, data=self.credentials).status_code, 403)
+            self.assertEqual(self.fixture.owner.get(OTHER + ROOT).status_code, 403)
+            self.file.unlink()
+            self.assertEqual(self.fixture.owner.get(ROOT).status_code, 503)
+        self.assertEqual(self.fixture.client().get(ROOT).status_code, 403)
+        self.assertEqual(self.fixture.owner.post(op.COMMAND).status_code, 403)
