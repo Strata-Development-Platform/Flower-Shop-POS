@@ -129,6 +129,21 @@ Styles are combined into /assets/theme.css; CSS can refer to declared assets via
 
 Missing or incompatible designs fall back to Garden; a rendering failure falls back per page. Review the draft preview, public catalog, product, checkout and mobile layout before assigning a design to a production shop. To roll back, restore the prior host configuration or theme directory and restart if necessary. Back up external theme files separately from POS content backups. No database or POS source changes are needed when installing a subsequent compatible design.
 
+### Private designs for approved installations
+
+Keep each private package outside the source repository, release bundle and demo. Install it only on the intended shop's host. To restrict a package, replace the normal engine version with both of these manifest fields.
+
+```json
+{
+  "engine_version": "1-restricted",
+  "allowed_origins": ["https://shop.example.com"]
+}
+```
+
+Set the operator-controlled `POS_STOREFRONT_ORIGIN` for the service and for validation, installation, rollback and desktop management. The hostname must match a listed HTTPS origin exactly, ignoring case, port 443 and a trailing slash. Wildcards, paths, other ports and empty lists fail validation. A missing or unapproved installation origin hides the design and blocks its templates, styles and files even if a database already assigns it. Older POS versions reject the restricted contract. Ordinary version 1 packages continue to work without an origin.
+
+Only a trusted hosting operator should be able to change the package or service environment. To authorize another installation, explicitly add its canonical HTTPS origin to the private manifest, review the branding and reinstall there. Redirect aliases, the request host and the editable website URL never grant access. Remove an assignment and its package when retiring a design, and purge cached assets. As with any published storefront, visitors can see the images and styles served to their browser.
+
 ### Reference theme and validation
 
 The source repository includes `themes/reference-botanical/`, a standalone example overlay. Copy that directory into the configured external theme root; do not edit the application source. Before assignment, run from the application checkout with its Python environment:

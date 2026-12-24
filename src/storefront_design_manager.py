@@ -24,6 +24,8 @@ def inventory(root):
         try:
             theme = storefront_themes.Theme(path, path.name)
             rows.append((path.name, theme.label, theme.version, "Valid manifest"))
+        except storefront_themes.ThemeUnavailable:
+            continue
         except ValueError:
             rows.append((path.name, path.name, "", "Invalid package"))
     return rows
