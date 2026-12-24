@@ -32,6 +32,37 @@ DEMO_THEMES = (
 )
 MAX_TEXT = 256 * 1024
 MAX_ASSET = 8 * 1024 * 1024
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HTTPS_ORIGIN = re.compile(rf"https://({_LABEL}(?:\.{_LABEL})+)(?::443)?/?", re.ASCII | re.I)
+
+
+class ThemeUnavailable(ValueError):
+    """A private package is not assigned to this installation."""
+
+
+def _origin_host(value):
+    match = _HTTPS_ORIGIN.fullmatch(value) if isinstance(value, str) else None
+    if not match or len(match[1]) > 253:
+        return None
+    return match[1].lower()
+
+
+def _check_access(manifest):
+    # A separate contract makes older releases reject restricted packages too.
+    if manifest["engine_version"] == "1":
+        if "allowed_origins" in manifest:
+            raise ValueError("Use the restricted theme contract for allowed_origins.")
+        return
+    origins = manifest.get("allowed_origins")
+    if not isinstance(origins, list) or not origins:
+        raise ValueError("Restricted themes require a list of approved HTTPS origins.")
+    approved = {_origin_host(origin) for origin in origins}
+    if None in approved:
+        raise ValueError("Invalid approved storefront origin.")
+    # Only the operator controls this value. Never use request headers, aliases,
+    # a restored database or the shop-editable website URL to grant access.
+    if _origin_host(os.environ.get("POS_STOREFRONT_ORIGIN")) not in approved:
+        raise ThemeUnavailable("This design is unavailable for this installation.")
 
 
 def read_file(root, name, limit):
@@ -62,10 +93,11 @@ class Theme:
             except (TypeError, ValueError) as exc:
                 raise ValueError("Invalid storefront theme manifest.") from exc
         if (not isinstance(manifest, dict) or manifest.get("id") != key
-                or manifest.get("engine_version") != "1"
+                or manifest.get("engine_version") not in ("1", "1-restricted")
                 or not isinstance(manifest.get("name"), str) or not manifest["name"].strip()
                 or not isinstance(manifest.get("version"), str) or not manifest["version"].strip()):
             raise ValueError("Incompatible storefront theme manifest.")
+        _check_access(manifest)
         self.label = manifest["name"][:100]
         self.version = manifest["version"][:40]
         self.templates = manifest.get("templates", {})
