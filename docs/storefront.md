@@ -63,7 +63,41 @@ Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-o
 3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Assign an optional cover photo under Categories. Otherwise the theme selects a product photo, avoiding repeated images when possible and checking child collections if needed. All collections remain accessible through the catalog.
 4. Check the featured order, locations, hours, custom pages and links in **Preview saved draft**. Verify the public address, redirects, delivery and checkout configuration before publishing and enabling the website. Staff continue at `/pos`. To revert the design, reassign the previous one on the operator page.
 
-### Hidden operator page
+### Host-specific theme deployment
+
+To let an authorized operator install and assign designs without a staff login, provision `strata-admin` on each participating shop. Use a different password and persistent directories for every installation. The operator session grants access only to theme and hosting controls. It has no staff permissions. A staff session alone cannot install a theme.
+
+1. Configure the following in the POS service environment and in the provisioning shell. Substitute that shop's canonical HTTPS origin and real, absolute paths outside the release. Use a private Linux service account and directories with mode 0700. The service reads the mode 0600 operator file and needs write access to the external theme directory for staged installs and its separate session database. Keep both paths out of web roots, source control and customer exports. Before switching to an external theme directory, copy any active bundled theme there and verify its contents.
+
+   ```sh
+   export POS_STOREFRONT_ORIGIN=https://flowers.example.com
+   export POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/shop/storefront-themes
+   export POS_THEME_OPERATOR_FILE=/var/lib/flower-shop-pos/shop/private/theme-operator.json
+   ```
+
+2. Review the private ZIP, including the templates, CSS and approved origins. Obtain its SHA-256 from the trusted release. Run the following as the service account from the application directory with the POS virtual environment. Enter a unique password twice in the hidden prompts and store it in a password manager. The operator file holds an Argon2id verifier. Keep credentials out of command arguments, URLs, chat and logs.
+
+   ```sh
+   python -m src.configure_theme_operator init --sha256 REVIEWED_ZIP_SHA256
+   ```
+
+3. Restart the POS with these environment settings. Open `/api/operator/website` on the configured HTTPS origin. Use the standard username and password form, including when authorizing an assisted browser session. Sessions expire after 15 minutes. Click **Sign out** after deployment. A missing or invalid configured file blocks access. Keep the variable set to prevent fallback to the legacy login.
+
+4. Choose **Install theme** with the exact approved ZIP. Use a single `design-id/theme.json` directory in the restricted contract, up to 16 MiB compressed and 32 MiB expanded. Allow multipart uploads of at least 17 MiB for this route on the reverse proxy. The installer checks the host permission, validates public and preview pages and installs only declared files. It refuses to overwrite an installed or assigned ID. Use a new ID to stage a revision, or use the host CLI below for a reviewed in-place update.
+
+5. Record the current design and hosting setting. Select the installed design, keep the desired hosting setting and click **Save hosting settings**. This changes a live site's appearance immediately. Restore the previous design here to roll back. Website activation and publication stay with the POS administrator. Installations and settings changes are recorded in the audit log.
+
+For later changes, run one of these in the same host environment. Each command expires existing operator sessions. Resetting the password preserves approvals. Revocation blocks future uploads of those bytes. It leaves already installed files and assignments in place.
+
+```sh
+python -m src.configure_theme_operator reset
+python -m src.configure_theme_operator approve --sha256 REVIEWED_ZIP_SHA256
+python -m src.configure_theme_operator revoke --sha256 REVIEWED_ZIP_SHA256
+```
+
+### Legacy hosting controls
+
+Installations without `POS_THEME_OPERATOR_FILE` retain their previous sign-in and have no browser upload capability.
 
 An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
 
@@ -80,7 +114,7 @@ Include **Website and reference content** in POS backups for website drafts, pho
 
 ## External design packages (theme contract 1)
 
-Install a trusted, reviewed directory under a host-controlled location outside the application release, for example `/var/lib/flower-shop-pos/storefront-themes/floral-custom/`. Set `POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/storefront-themes` and `POS_STOREFRONT_DESIGN=floral-custom`. Restart the service after changing its environment. The shop editor cannot change either setting. Keep the theme directory read-only to the POS service and inaccessible to ordinary shop administrators.
+Install a trusted, reviewed directory under a host-controlled location outside the application release, for example `/var/lib/flower-shop-pos/storefront-themes/floral-custom/`. Set `POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/storefront-themes` and `POS_STOREFRONT_DESIGN=floral-custom`. Restart the service after changing its environment. The shop editor cannot change either setting. For CLI-only deployments, keep the theme directory read-only to the POS service. Always keep it inaccessible to ordinary shop administrators.
 
 Example theme.json:
 

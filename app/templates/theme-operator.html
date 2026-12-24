@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Theme deployment · FlowerShop POS</title>
+  <link rel="stylesheet" href="/static/theme-operator.css">
+</head>
+<body>
+  <header>
+    <strong>FlowerShop POS</strong>
+    {% if dashboard %}
+    <form method="post" action="{{ root }}">
+      <input type="hidden" name="action" value="logout">
+      <button class="secondary">Sign out</button>
+    </form>
+    {% endif %}
+  </header>
+  <main{% if not dashboard %} class="signin"{% endif %}>
+    <p class="kicker">Hosting operator</p>
+    <h1>Theme deployment</h1>
+    <p class="site">{{ origin }}</p>
+    {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+    {% if not dashboard %}
+    <form class="panel" method="post" action="{{ root }}">
+      <input type="hidden" name="action" value="login">
+      <label>Username
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password" maxlength="256" required>
+      </label>
+      <button>Sign in</button>
+      <p>Use the hosting account for this shop. Your session lasts 15 minutes.</p>
+    </form>
+    {% else %}
+    {% set hosting, design, themes = dashboard %}
+    <div class="columns">
+      <form class="panel" method="post" enctype="multipart/form-data" action="{{ root }}/themes">
+        <h2>Install a theme</h2>
+        <p>Choose the original private ZIP approved for this shop. Installation leaves the assigned design unchanged.</p>
+        {% if approved %}
+        <label>Theme ZIP · Up to 16 MiB
+          <input type="file" name="package" accept=".zip,application/zip" required>
+        </label>
+        <button>Install theme</button>
+        {% else %}
+        <p class="notice">The host needs to approve a package before you can upload it.</p>
+        {% endif %}
+      </form>
+      <form class="panel" method="post" action="{{ root }}">
+        <h2>Assign a design</h2>
+        <input type="hidden" name="action" value="save">
+        <label>Assigned design
+          <select name="design" required>
+            {% if design not in themes %}<option value="" disabled selected>Current design unavailable</option>{% endif %}
+            {% for key, name in themes.items() %}
+            <option value="{{ key }}"{% if key == design %} selected{% endif %}>{{ name }} · {{ key }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Hosting availability
+          <select name="hosting">
+            <option value="0"{% if not hosting %} selected{% endif %}>Off</option>
+            <option value="1"{% if hosting %} selected{% endif %}>Available</option>
+          </select>
+        </label>
+        <p>Saving changes a live site's design immediately. Turning hosting off takes it offline. Use Website settings in the POS to preview, publish and activate the site.</p>
+        <button>Save hosting settings</button>
+      </form>
+    </div>
+    <p>Signed in as {{ username }} · Theme and hosting controls only</p>
+    {% endif %}
+  </main>
+</body>
+</html>
