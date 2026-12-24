@@ -1,9 +1,11 @@
 <!doctype html>
+{% set local = local|default(false) %}
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% if shop %}{{ shop }} · {% endif %}Theme deployment · Strata</title>
+  <meta name="robots" content="noindex,nofollow">
+  <title>{% if shop %}{{ shop }} · {% endif %}{{ "Website hosting management" if local else "Theme deployment" }} · Strata</title>
   <link rel="stylesheet" href="/static/theme-operator.css">
 </head>
 <body>
@@ -17,7 +19,11 @@
     {% endif %}
   </header>
   <main{% if not signed_in %} class="signin"{% endif %}>
-    {% if shop %}
+    {% if local %}
+    <p class="kicker">Hosting operator</p>
+    <h1>Website hosting management</h1>
+    <p class="site">{{ origin }}</p>
+    {% elif shop %}
     <a class="back" href="{{ root }}">← All shops</a>
     <p class="kicker">Selected storefront</p>
     <h1>{{ shop.removeprefix('https://') }}</h1>
@@ -30,15 +36,15 @@
     {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
     {% if not signed_in %}
     <form class="panel" method="post" action="{{ target }}">
-      <input type="hidden" name="action" value="login">
-      <label>Username
+      <input type="hidden" name="action" value="{{ 'view' if local else 'login' }}">
+      <label>{{ "Operator username" if local else "Username" }}
         <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       </label>
-      <label>Password
+      <label>{{ "Operator password" if local else "Password" }}
         <input type="password" name="password" autocomplete="current-password" maxlength="256" required>
       </label>
-      <button>Sign in</button>
-      <p>Sign in once to manage enrolled storefronts. Your session lasts 15 minutes.</p>
+      <button type="submit">{{ "Open management" if local else "Sign in" }}</button>
+      <p>{% if local %}Sign in as the hosting operator for this shop.{% else %}Sign in once to manage enrolled storefronts.{% endif %} Your session lasts 15 minutes.</p>
     </form>
     {% elif not shop %}
     <section class="panel">
@@ -56,6 +62,7 @@
     {% else %}
     {% set hosting, design, themes = dashboard.hosting, dashboard.design, dashboard.themes %}
     <div class="columns">
+      {% if not local %}
       <form class="panel" method="post" enctype="multipart/form-data" action="{{ target }}/themes">
         <h2>Install a theme</h2>
         <p>Choose the original private ZIP approved for this shop. Installation leaves the assigned design unchanged.</p>
@@ -68,14 +75,15 @@
         <p class="notice">The host needs to approve a package before you can upload it.</p>
         {% endif %}
       </form>
+      {% endif %}
       <form class="panel" method="post" action="{{ target }}">
-        <h2>Assign a design</h2>
+        <h2>{{ "Storefront settings" if local else "Assign a design" }}</h2>
         <input type="hidden" name="action" value="save">
         <label>Assigned design
           <select name="design" required>
             {% if design not in themes %}<option value="" disabled selected>Current design unavailable</option>{% endif %}
             {% for key, name in themes.items() %}
-            <option value="{{ key }}"{% if key == design %} selected{% endif %}>{{ name }} · {{ key }}</option>
+            <option value="{{ key }}"{% if key == design %} selected{% endif %}>{{ name }}{% if not local or themes.values()|select("equalto", name)|list|length > 1 %} · {{ key }}{% endif %}</option>
             {% endfor %}
           </select>
         </label>
@@ -85,9 +93,31 @@
             <option value="1"{% if hosting %} selected{% endif %}>Available</option>
           </select>
         </label>
-        <p>Saving changes a live site's design immediately. Turning hosting off takes it offline. Use Website settings in the POS to preview, publish and activate the site.</p>
+        <p>Choose Available to let the shop enable its storefront under Settings → Website. Publishing is a separate step.</p>
+        <p>Saving changes a live site's design immediately. Turning hosting off takes it offline.</p>
         <button>Save hosting settings</button>
       </form>
+      {% if local %}
+      <form class="panel" method="post" enctype="multipart/form-data" action="{{ target }}/install">
+        <h2>Install a private theme</h2>
+        {% if dashboard.warning %}
+        <p class="notice">{{ dashboard.warning }}</p>
+        {% else %}
+        <p>Use the original ZIP and the fingerprint provided by the designer. Installing leaves the assigned design unchanged.</p>
+        <label>Approved storefront address
+          <input name="address" type="url" placeholder="https://shop.example.com" required
+            {% if dashboard.pinned %}value="{{ dashboard.pinned }}" readonly{% endif %}>
+        </label>
+        <label>Theme ZIP · Up to 16 MiB
+          <input type="file" name="package" accept=".zip,application/zip" required>
+        </label>
+        <label>Approved SHA-256
+          <input name="fingerprint" pattern="[a-fA-F0-9]{64}" maxlength="64" autocomplete="off" spellcheck="false" required>
+        </label>
+        <button>Install theme</button>
+        {% endif %}
+      </form>
+      {% endif %}
     </div>
     {% endif %}
     {% if signed_in %}<p class="account">Signed in as {{ username }} · Theme and hosting controls only</p>{% endif %}

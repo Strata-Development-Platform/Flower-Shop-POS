@@ -2,27 +2,34 @@
 from contextlib import closing
 from hashlib import pbkdf2_hmac
 from hmac import compare_digest
-from html import escape
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
+import time
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from jinja2 import Environment, StrictUndefined
 from jwt import InvalidTokenError
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 
 if __package__:
     from . import staff, storefront, storefront_themes, theme_operator, theme_upload
-    from .request_payloads import bounded_body
+    from .request_payloads import bounded_body, bounded_multipart
 else:
     import staff, storefront, storefront_themes, theme_operator, theme_upload
-    from request_payloads import bounded_body
+    from request_payloads import bounded_body, bounded_multipart
 
 OPERATOR_DIGEST = "d5c9f502376c1396240b64117c5b5381cde2a4e93b3b651cfe4543c86d0482ee"
 ROOT = theme_operator.ROOT
 PRIVATE_HEADERS = theme_operator.HEADERS
+LOCAL_COOKIE = "__Host-strata-shop-operator"
+LOCAL_TTL = 15 * 60
+LOCAL_PAGE = Environment(autoescape=True, undefined=StrictUndefined).from_string(
+    (Path(__file__).parent / "templates" / "theme-operator.html").read_text(encoding="utf-8"))
 
 
 def authenticate(username, password):
@@ -35,14 +42,23 @@ def authenticate(username, password):
 def available_themes():
     directory = Path(os.environ.get("POS_STOREFRONT_THEME_DIR") or Path(__file__).resolve().parent.parent / "themes")
     themes = {"garden": "Garden", "atelier": "Atelier"}
-    if directory.is_dir():
-        for child in sorted(directory.iterdir()):
+    sources = [(directory, not os.environ.get("POS_STOREFRONT_THEME_DIR"))]
+    try:
+        local = storefront_themes.local_root()
+        if local and storefront_themes.local_origin(local):
+            sources.append((local, False))
+    except (OSError, ValueError):
+        pass  # A missing or incompatible local store must not affect the installed designs.
+    for folder, bundled_only in sources:
+        if not folder.is_dir():
+            continue
+        for child in sorted(folder.iterdir()):
             if child.is_symlink() or not child.is_dir() or not storefront_themes.ID.fullmatch(child.name):
                 continue
-            if not os.environ.get("POS_STOREFRONT_THEME_DIR") and child.name not in storefront_themes.BUNDLED:
+            if bundled_only and child.name not in storefront_themes.BUNDLED:
                 continue
             try:
-                themes[child.name] = storefront_themes.Theme(child.resolve(), child.name).label
+                themes[child.name] = storefront_themes.load(child.name).label
             except (ValueError, OSError):
                 continue
     return sorted(themes.items())
@@ -64,26 +80,64 @@ def manage(pos, action, hosting, design, *, actor=None):
         return storefront.hosting_available(db), storefront.design_key(db), themes
 
 
-def page(hosting=None, design=None, themes=None, message=""):
-    esc = lambda x: escape(str(x), quote=True)
-    status = "<p>" + esc(message) + "</p>" if message else ""
-    options = "".join('<option value="' + esc(k) + '"' + (" selected" if k == design else "") + ">" + esc(v) + "</option>" for k,v in (themes or {}).items())
-    controls = ""
-    if themes is not None:
-        controls = ('<label>Hosting availability <select name="hosting"><option value="0"' + (" selected" if not hosting else "") + '>Off</option><option value="1"' + (" selected" if hosting else "") + '>Available</option></select></label>'
-                    '<label>Assigned design <select name="design">' + options + '</select></label>'
-                    '<p>Availability does not publish or enable the website. Use POS Website settings to save, preview, publish and enable it.</p>'
-                    '<input type="hidden" name="action" value="save"><button type="submit">Save hosting settings</button>'
-                    '<p>Enter operator credentials again to save.</p>')
-    else:
-        controls = '<input type="hidden" name="action" value="view"><button type="submit">Open management</button>'
-    return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Website hosting management</title></head><body><main><h1>Website hosting management</h1>' + status + '<form method="post" action="' + ROOT + '"><label>Operator username <input name="username" autocomplete="username" required></label><label>Operator password <input name="password" type="password" autocomplete="current-password" required></label>' + controls + '</form></main></body></html>', headers={"Cache-Control":"no-store", "X-Robots-Tag":"noindex, nofollow", "Content-Security-Policy":"default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
+def local_page(origin, message="", *, state=None, status=200):
+    dashboard = None
+    if state is not None:
+        hosting, design, themes = state
+        try:
+            _, pinned = theme_upload.local_target()
+            warning = ""
+            if pinned and storefront_themes._origin_host(origin) != storefront_themes._origin_host(pinned):
+                warning = "Open management at the approved storefront address to install a theme."
+        except (ValueError, OSError):
+            pinned, warning = None, "Check the POS data folder and storefront origin to enable private uploads."
+        dashboard = dict(hosting=hosting, design=design, themes=themes, pinned=pinned, warning=warning)
+    return HTMLResponse(LOCAL_PAGE.render(local=True, root=ROOT, target=ROOT, origin=origin, shop=origin,
+        username=theme_operator.USERNAME, message=message, signed_in=dashboard is not None, dashboard=dashboard),
+        status_code=status, headers=PRIVATE_HEADERS)
 
 
-def install_package(pos, account, payload):
+def session_key(pos, request, token):
+    # The second cookie is valid only with the same signed-in administrator session on this host.
+    return staff.digest(json.dumps([token, request.cookies.get(pos.COOKIE), str(request.base_url), OPERATOR_DIGEST]))
+
+
+def open_local_session(pos, request):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS storefront_operator_sessions(
+            staff_session TEXT PRIMARY KEY REFERENCES staff_sessions(digest) ON DELETE CASCADE,
+            digest TEXT NOT NULL, expires INTEGER NOT NULL)""")
+        db.execute("DELETE FROM storefront_operator_sessions WHERE expires<=?", (now,))
+        db.execute("INSERT OR REPLACE INTO storefront_operator_sessions VALUES(?,?,?)",
+                   (staff.digest(request.cookies[pos.COOKIE]), session_key(pos, request, token), now + LOCAL_TTL))
+    response = RedirectResponse(ROOT, 303, headers=PRIVATE_HEADERS)
+    response.set_cookie(LOCAL_COOKIE, token, secure=True, httponly=True, samesite="strict", max_age=LOCAL_TTL)
+    return response
+
+
+def local_session(pos, request, *, logout=False):
+    token = request.cookies.get(LOCAL_COOKIE)
+    if not token or len(token) != 43 or not request.cookies.get(pos.COOKIE):
+        return False
+    with closing(pos.get_rw() if logout else pos.get_db()) as db, db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storefront_operator_sessions'").fetchone():
+            return False
+        params = (staff.digest(request.cookies[pos.COOKIE]), session_key(pos, request, token), int(time.time()))
+        operation = "DELETE" if logout else "SELECT 1"
+        result = db.execute(f"{operation} FROM storefront_operator_sessions WHERE staff_session=? AND digest=? AND expires>?", params)
+        return result.rowcount == 1 if logout else result.fetchone() is not None
+
+
+def install_package(pos, account, payload, *, local=None):
     with closing(pos.get_db()) as db:
         current = storefront.design_key(db)
-    key, digest = theme_upload.install_zip(account, payload, current=current)
+    if local is not None:
+        key, digest = theme_upload.install_local(payload, current=current, **local)
+    else:
+        key, digest = theme_upload.install_zip(account, payload, current=current)
     with closing(pos.get_rw()) as db, db:
         pos.audit(db, "storefront", key, "theme_zip_sha256", None, digest, actor=theme_operator.USERNAME)
     return key
@@ -147,7 +201,16 @@ def install(pos):
 
     def allowed(request):
         user = staff.CURRENT.get()
-        return not pos.DEMO_MODE and request.url.scheme == "https" and user and user.admin and not user.must_change_password
+        return (not pos.DEMO_MODE and not getattr(pos, "LIVE_DEMO", False) and request.url.scheme == "https"
+                and user and user.admin and not user.must_change_password)
+
+    def same_site(request):
+        return (request.headers.get("origin") == str(request.base_url).rstrip("/")
+                and request.headers.get("sec-fetch-site", "same-origin") == "same-origin")
+
+    async def dashboard(request, message="", status=200):
+        state = await run_in_threadpool(manage, pos, "view", None, None)
+        return local_page(str(request.base_url).rstrip("/"), message, state=state, status=status)
 
     @pos.app.get(ROOT, include_in_schema=False)
     async def website_operator_page(request: Request):
@@ -161,26 +224,62 @@ def install(pos):
             target = account.issuer + ROOT + "/shops/" + storefront_themes._origin_host(account.origin)
             return RedirectResponse(target, 303, headers=PRIVATE_HEADERS)
         if not allowed(request):
-            return JSONResponse({"error":"Access denied."}, 403)
-        return page()
+            return denied()
+        if await run_in_threadpool(local_session, pos, request):
+            return await dashboard(request)
+        return local_page(str(request.base_url).rstrip("/"))
 
     @pos.app.post(ROOT, include_in_schema=False)
     async def website_operator_action(request: Request):
-        if theme_operator.enabled():
+        if theme_operator.enabled() or not allowed(request):
             return denied()
-        if not allowed(request):
-            return JSONResponse({"error":"Access denied."}, 403)
-        if not await run_in_threadpool(pos.reserve_auth_attempt, request.client.host if request.client else None):
-            return page(message="Too many attempts. Try again later.")
+        origin = str(request.base_url).rstrip("/")
         form = await pos.credential_form(request)
-        if not await run_in_threadpool(authenticate, form.get("username"), form.get("password")):
-            return page(message="Operator credentials were not accepted.")
         action = form.get("action")
-        if action not in ("view", "save"):
-            return page(message="Invalid request.")
+        if action == "view":
+            if not await run_in_threadpool(pos.reserve_auth_attempt, request.client.host if request.client else None):
+                return local_page(origin, "Too many attempts. Try again later.", status=429)
+            if not await run_in_threadpool(authenticate, form.get("username"), form.get("password")):
+                return local_page(origin, "Operator credentials were not accepted.")
+            if not same_site(request) or not request.cookies.get(pos.COOKIE):
+                return denied()
+            return await run_in_threadpool(open_local_session, pos, request)
+        if not same_site(request) or action not in ("save", "logout"):
+            return denied()
+        if not await run_in_threadpool(local_session, pos, request, logout=action == "logout"):
+            return local_page(origin, "Sign in again to manage this storefront.", status=403)
+        if action == "logout":
+            response = RedirectResponse(ROOT, 303, headers=PRIVATE_HEADERS)
+            response.delete_cookie(LOCAL_COOKIE, secure=True, httponly=True, samesite="strict")
+            return response
         try:
-            hosting, design, themes = await run_in_threadpool(manage, pos, action, form.get("hosting"), form.get("design"))
+            state = await run_in_threadpool(manage, pos, "save", form.get("hosting"), form.get("design"),
+                                            actor=theme_operator.USERNAME)
         except ValueError as exc:
-            return page(message=str(exc))
-        return page(hosting, design, themes, "Settings saved." if action == "save" else "")
+            return await dashboard(request, str(exc), 400)
+        return local_page(origin, "Hosting settings saved.", state=state)
 
+    @pos.app.post(ROOT + "/install", include_in_schema=False)
+    async def website_operator_install(request: Request):
+        if (theme_operator.enabled() or not allowed(request) or not same_site(request)
+                or not await run_in_threadpool(local_session, pos, request)):
+            return denied()
+        try:
+            async with bounded_multipart(request, theme_upload.MAX_ZIP + 65536, max_files=1, max_fields=2) as fields:
+                file, address, fingerprint = (fields.get(k) for k in ("package", "address", "fingerprint"))
+                if not isinstance(file, UploadFile) or not isinstance(address, str) or not isinstance(fingerprint, str):
+                    raise ValueError("Choose a ZIP and provide the approved storefront and SHA-256.")
+                fingerprint = fingerprint.strip().lower()
+                if not theme_operator.SHA256.fullmatch(fingerprint):
+                    raise ValueError("Enter the 64-character SHA-256 provided with the approved ZIP.")
+                payload = await file.read(theme_upload.MAX_ZIP + 1)
+            if not await run_in_threadpool(local_session, pos, request):
+                return denied()
+            approval = dict(browser_origin=str(request.base_url).rstrip("/"), address=address.strip(),
+                            fingerprint=fingerprint)
+            key = await run_in_threadpool(install_package, pos, None, payload, local=approval)
+        except ValueError as exc:
+            return await dashboard(request, str(exc), 400)
+        except (OSError, sqlite3.Error):
+            return await dashboard(request, "Check the installed designs and the private theme directory.", 503)
+        return await dashboard(request, f"Installed {key}. Select it under Assigned design and save to use it.")

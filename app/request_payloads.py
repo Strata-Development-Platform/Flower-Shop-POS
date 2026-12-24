@@ -25,7 +25,7 @@ def media_type(request):
 
 
 @asynccontextmanager
-async def bounded_multipart(request, limit, *, max_files):
+async def bounded_multipart(request, limit, *, max_files, max_fields=0):
     if media_type(request) != "multipart/form-data":
         raise HTTPException(400, "Choose files to upload.")
     length = request.headers.get("content-length", "").lstrip("0")
@@ -43,7 +43,7 @@ async def bounded_multipart(request, limit, *, max_files):
 
     try:
         async with aclosing(stream()) as chunks:
-            form = await MultiPartParser(request.headers, chunks, max_files=max_files, max_fields=0).parse()
+            form = await MultiPartParser(request.headers, chunks, max_files=max_files, max_fields=max_fields).parse()
     except MultiPartException as exc:
         raise HTTPException(400, exc.message) from exc
     try:
