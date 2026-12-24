@@ -166,8 +166,12 @@ class MobileClockTest(unittest.TestCase):
             with patch("app.timeclock_api.time", return_value=now.return_value):
                 mine = self.f.get(self.worker, "/api/timeclock/mine")
                 self.assertEqual(mine["range"]["worked"], auth["week"]["worked"])
-                self.assertIn("0h 45m worked", mine["weekly_grid"])
-                self.assertIn("0:55 (0.92 h) paid", mine["weekly_grid"])
+                self.assertIn("0.75 h (0h 45m) worked", mine["weekly_grid"])
+                self.assertIn("<small>Paid</small><strong>0.92 h</strong><small>0h 55m</small>", mine["weekly_grid"])
+                printed = self.worker.get("/api/timeclock/print?view=week")
+                self.assertEqual(printed.status_code, 200)
+                self.assertIn("Weekly hours worked</dt><dd>0.75 h (0h 45m)", printed.text)
+                self.assertIn("Weekly paid hours</dt><dd>0.92 h (0h 55m)", printed.text)
             with self.f.main.get_db() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM time_cards WHERE worker=?", (self.uid,)).fetchone()[0], 1)
                 stamps = geo.stamps(db, first["card"])

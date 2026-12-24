@@ -101,10 +101,12 @@ function lock(value) {
   }
 }
 
-function hours(seconds) {
+function hours(seconds, separator = " ") {
   if (!Number.isFinite(seconds)) return "—";
-  const minutes = Math.floor(seconds / 60);
-  return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  const minutes = Math.round(seconds / 60);
+  const decimal = (Math.round(seconds / 36) / 100).toFixed(2);
+  const duration = Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  return `${decimal} h${separator}(${duration})`;
 }
 
 function showShift(data) {
@@ -150,7 +152,7 @@ function showWeek(week) {
     button.disabled = !week[button.dataset.week];
     if (button.dataset.week === "current") button.disabled = week.current === week.start_day;
   }
-  el("total").textContent = hours(week.worked) + " worked · " + hours(week.paid) + " paid";
+  el("total").textContent = `Worked ${hours(week.worked)}\nPaid ${hours(week.paid)}`;
   el("days").replaceChildren();
   for (const day of week.days) {
     const row = el("days").insertRow();
@@ -158,8 +160,8 @@ function showWeek(week) {
     label.scope = "row";
     label.textContent = day.label;
     row.append(label);
-    row.insertCell().textContent = hours(day.worked);
-    row.insertCell().textContent = hours(day.paid);
+    row.insertCell().textContent = hours(day.worked, "\n");
+    row.insertCell().textContent = hours(day.paid, "\n");
   }
 }
 

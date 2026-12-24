@@ -6,8 +6,8 @@ const {readFileSync} = require("node:fs");
 const thisWeek = {start_day:"2027-01-04",end_day:"2027-01-10",current:"2027-01-04",
   previous:"2026-12-28",next:null,days:[],worked:0,paid:0};
 const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.current,
-  previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",worked:14400,paid:15300}],
-  worked:14400,paid:15300};
+  previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",worked:31536,paid:32436}],
+  worked:31536,paid:32436};
 
 async function androidTimeclock(t, standalone=false) {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
@@ -156,6 +156,27 @@ test("opening the Chrome destination shows installation once and leaves a clean 
   assert.ok(await page.locator("#login").isVisible());
   assert.ok(await page.locator("#install-guide").isHidden());
   assert.deepEqual(posts,[]);
+});
+
+test("employee weekly totals pair decimal hours with minutes from recorded seconds", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:800}});
+  await page.setContent('<main id="view"></main>');
+  await page.addStyleTag({path:"app/static/app.css"});
+  await page.addScriptTag({path:"app/static/timeclock.js"});
+  await page.evaluate(async week => {
+    window.$ = selector => document.querySelector(selector);
+    window.state = {tab:"timeclock-mine"};
+    window.esc = window.dateLabel = String;
+    window.pageHeading = () => "";
+    window.metric = (label,value) => `<article class="workspace-metric"><span>${label}</span><strong>${value}</strong></article>`;
+    window.jget = async () => ({week,range:week,view:"week",worker:"Taylor",status:"off",actions:["in"],
+      cards:[],corrections:[],weekly_grid:"",comparison_html:""});
+    await renderMyTimeclock();
+  }, lastWeek);
+  assert.deepEqual(await page.locator(".workspace-metric strong").allInnerTexts(),
+    ["9.01 h\n(9h 01m)", "8.76 h\n(8h 46m)"]);
 });
 
 test("admins can review original mobile times and open each map separately on a narrow screen", async t => {
@@ -348,13 +369,13 @@ print(json.dumps({
   assert.ok(await next.isDisabled());
   await previous.click();
   await page.getByText("Mon Dec 28").waitFor();
-  assert.equal(await page.locator("#total").textContent(),"4h 00m worked · 4h 15m paid");
-  assert.deepEqual(await page.locator("#days td").allTextContents(), ["4h 00m","4h 15m"]);
+  assert.equal(await page.locator("#total").innerText(),"Worked 8.76 h (8h 46m)\nPaid 9.01 h (9h 01m)");
+  assert.deepEqual(await page.locator("#days td").allTextContents(), ["8.76 h\n(8h 46m)","9.01 h\n(9h 01m)"]);
   assert.deepEqual(submitted["/timeclock/api/week"], {nonce:"temporary",week:lastWeek.start_day});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await next.click();
   await page.getByText("Mon Dec 28").waitFor({state:"detached"});
-  assert.equal(await page.locator("#total").textContent(),"0h 00m worked · 0h 00m paid");
+  assert.equal(await page.locator("#total").innerText(),"Worked 0.00 h (0h 00m)\nPaid 0.00 h (0h 00m)");
   await previous.click();
   await page.getByRole("button",{name:"This week"}).click();
   await page.locator("#total",{hasText:"0h 00m"}).waitFor();

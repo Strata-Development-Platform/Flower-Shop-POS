@@ -445,8 +445,11 @@ async function timeHistory(card) {
 }
 
 function employeeHours(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  if (!Number.isFinite(seconds)) return "—";
+  const minutes = Math.round(seconds / 60);
+  const decimal = (Math.round(seconds / 36) / 100).toFixed(2);
+  const duration = Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  return `${decimal} h<br><small class="sub">(${duration})</small>`;
 }
 
 let myTimeRange = {};
@@ -459,8 +462,7 @@ async function renderMyTimeclock() {
   const {week, range:shown, view, pay_period:period} = data;
   const byPeriod = view === "period";
   const unit = byPeriod ? "pay period" : "week";
-  const total = seconds => byPeriod ? timeHours(seconds) :
-    `${employeeHours(seconds)}<br><small class="sub">(${timeHours(seconds)})</small>`;
+  const total = byPeriod ? timeHours : employeeHours;
   const clockAction = data.actions.includes("in") ? "Clock in" : "Shift actions";
   const range = selected => `${dateLabel(selected.start_day, "short")} – ${dateLabel(selected.end_day, "short")}`;
   const money = value => financeMoney(Number(value), period.currency);
@@ -494,7 +496,7 @@ async function renderMyTimeclock() {
       (byPeriod ? "" : `<details><summary>Worked hours and break totals</summary>${data.comparison_html}</details>`) +
       timeTable(["Location", "Start", "End", "Worked", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
         esc(card.location_name), esc(timeLocal(card.visible_start, card.display_zone)), esc(timeLocal(card.visible_end, card.display_zone)),
-        employeeHours(card.worked), timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), timeCardLabel(card),
+        employeeHours(card.worked), timeHours(card.paid_break), timeHours(card.unpaid_break), total(card.paid), timeCardLabel(card),
         `<button data-my-correction="${card.id}">${card.locked ? "Flag for payroll review" : "Request correction"}</button> <button data-time-history="${card.id}">History</button>`
       ]), "No timecards yet.")) +
     timePanel("Selected pay period estimate", period ? `<div class="bar">

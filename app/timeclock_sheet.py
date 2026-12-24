@@ -122,7 +122,8 @@ def print_sheet(data, period_cards=None):
     <main><h1>{title}</h1><p>{escape(data['worker'])} · {escape(start)} through {escape(end)}</p>
     {cutoff}
     <button type="button" onclick="window.print()">Print or save as PDF</button>
-    <dl><dt>Weekly paid hours</dt><dd>{hours(weekly['paid'])}</dd>
+    <dl><dt>Weekly paid hours</dt><dd>{timeclock_grid.employee_duration(weekly['paid'])}</dd>
+    <dt>Weekly hours worked</dt><dd>{timeclock_grid.employee_duration(weekly['worked'])}</dd>
     <dt>Selected pay period paid hours{f" · {escape(period['start_day'])} – {escape(period['end_day'])}" if period else ''}</dt><dd>{hours(period['paid']) if period else 'Unavailable'}</dd>
     <dt>Pay rate</dt><dd>{escape(rates)}</dd><dt>Estimated gross earnings for the pay period</dt>
     <dd>{escape(earnings)}</dd></dl>
