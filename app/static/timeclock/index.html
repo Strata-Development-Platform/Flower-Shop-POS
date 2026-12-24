@@ -61,7 +61,14 @@
         </div>
         <button type="button" class="secondary" data-week="next" aria-label="Next week" title="Next week">→</button>
       </fieldset>
-      <details id="hours"><summary>Weekly hours <span id="total"></span></summary><dl id="days"></dl></details>
+      <details id="hours">
+        <summary>Weekly hours<span id="total" aria-live="polite"></span></summary>
+        <table aria-label="Daily hours">
+          <thead><tr><th scope="col">Day</th><th scope="col">Worked</th><th scope="col">Paid</th></tr></thead>
+          <tbody id="days"></tbody>
+        </table>
+        <small>Worked time excludes breaks. Paid time includes paid breaks.</small>
+      </details>
       <button type="button" class="secondary" id="exit">Sign out</button>
       <p class="privacy">For privacy, you’ll sign out after one punch or 90 seconds.</p>
     </section>

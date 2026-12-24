@@ -444,6 +444,11 @@ async function timeHistory(card) {
   dialog.showModal();
 }
 
+function employeeHours(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+}
+
 let myTimeRange = {};
 let myTimeRevision = 0;
 async function renderMyTimeclock() {
@@ -454,6 +459,8 @@ async function renderMyTimeclock() {
   const {week, range:shown, view, pay_period:period} = data;
   const byPeriod = view === "period";
   const unit = byPeriod ? "pay period" : "week";
+  const total = seconds => byPeriod ? timeHours(seconds) :
+    `${employeeHours(seconds)}<br><small class="sub">(${timeHours(seconds)})</small>`;
   const clockAction = data.actions.includes("in") ? "Clock in" : "Shift actions";
   const range = selected => `${dateLabel(selected.start_day, "short")} – ${dateLabel(selected.end_day, "short")}`;
   const money = value => financeMoney(Number(value), period.currency);
@@ -481,13 +488,13 @@ async function renderMyTimeclock() {
       <button id="my-missing-time" class="secondary">Request missing time</button></div>
       ${!byPeriod && week.cutoff ? `<p class="sub">Workweek ends ${esc(timeLocal(week.cutoff, data.display_zone, data.locale))}</p>` : ""}
       ${byPeriod && !period ? '<p class="sub">No pay period covers the selected date.</p>' : ""}
-      <div class="metric-grid">${metric("Paid hours", timeHours(shown.paid))}
-        ${metric("Hours worked", timeHours(shown.worked))}</div>` +
+      <div class="metric-grid">${metric("Paid hours", total(shown.paid))}
+        ${metric("Hours worked", total(shown.worked))}</div>` +
       data.weekly_grid +
       (byPeriod ? "" : `<details><summary>Worked hours and break totals</summary>${data.comparison_html}</details>`) +
-      timeTable(["Location", "Start", "End", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
+      timeTable(["Location", "Start", "End", "Worked", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
         esc(card.location_name), esc(timeLocal(card.visible_start, card.display_zone)), esc(timeLocal(card.visible_end, card.display_zone)),
-        timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), timeCardLabel(card),
+        employeeHours(card.worked), timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), timeCardLabel(card),
         `<button data-my-correction="${card.id}">${card.locked ? "Flag for payroll review" : "Request correction"}</button> <button data-time-history="${card.id}">History</button>`
       ]), "No timecards yet.")) +
     timePanel("Selected pay period estimate", period ? `<div class="bar">

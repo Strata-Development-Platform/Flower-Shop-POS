@@ -48,8 +48,13 @@ summary { color: var(--green); font-weight: 600; cursor: pointer; padding: .6rem
 #week-controls [data-week=current]:disabled { text-decoration: none; }
 #week-range { font-size: .95rem; text-wrap: balance; }
 #hours { margin-top: .4rem; border-bottom: 1px solid var(--line); }
-#total { float: right; }
-dl { display: grid; grid-template-columns: 1fr auto; margin: 0 0 .9rem; row-gap: .3rem; font-variant-numeric: tabular-nums; }
+#total { display: block; margin-top: .25rem; font-size: .95rem; text-wrap: balance; }
+#hours table { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
+#hours th, #hours td { text-align: right; padding: .4rem 0; border-bottom: 1px solid var(--line); }
+#hours th:first-child { text-align: left; }
+#hours tbody th { font-weight: 500; }
+#hours td { white-space: nowrap; padding-left: .4rem; }
+#hours small { display: block; color: var(--dim); margin-block: .6rem; }
 #install-guide ol { padding-left: 1.4rem; margin: 1rem 0; }
 #install-guide details { margin-top: .65rem; border-block: 1px solid var(--line); }
 #install-guide li { margin-block: .75rem; padding-left: .25rem; }

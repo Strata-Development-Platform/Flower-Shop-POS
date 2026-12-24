@@ -149,13 +149,16 @@ function showWeek(week) {
     button.disabled = !week[button.dataset.week];
     if (button.dataset.week === "current") button.disabled = week.current === week.start_day;
   }
-  el("total").textContent = hours(week.paid);
+  el("total").textContent = hours(week.worked) + " worked · " + hours(week.paid) + " paid";
   el("days").replaceChildren();
   for (const day of week.days) {
-    const label = document.createElement("dt"), value = document.createElement("dd");
+    const row = el("days").insertRow();
+    const label = document.createElement("th");
+    label.scope = "row";
     label.textContent = day.label;
-    value.textContent = hours(day.paid);
-    el("days").append(label, value);
+    row.append(label);
+    row.insertCell().textContent = hours(day.worked);
+    row.insertCell().textContent = hours(day.paid);
   }
 }
 

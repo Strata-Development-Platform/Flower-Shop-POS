@@ -94,10 +94,13 @@ def grids(cards, first, last, zone, now, start, end, workers=()):
                     shifts.append({'id': card['id'], 'corrected': bool(card.get('corrected')), 'location': card['location_name'], 'start': a, 'end': b,
                                    'continued': a != card['started'], 'continues': b != finish,
                                    'open': card['ended'] is None and b == now, 'breaks': breaks, 'pieces': pieces,
+                                   'worked': sum(piece['seconds'] for piece in pieces if piece['kind'] == 'work'),
                                    'paid': b - a - unpaid, 'elapsed': b - a})
                 cells.append({'shifts': sorted(shifts, key=lambda shift: shift['start']),
+                              'worked': sum(s['worked'] for s in shifts),
                               'paid': sum(s['paid'] for s in shifts)})
-            rows.append({'worker': worker, 'name': name, 'cells': cells, 'paid': sum(c['paid'] for c in cells)})
+            rows.append({'worker': worker, 'name': name, 'cells': cells,
+                         'worked': sum(c['worked'] for c in cells), 'paid': sum(c['paid'] for c in cells)})
         result.append({'first': days[0]['date'], 'last': days[-1]['date'], 'days': days, 'rows': rows, 'zone': zone})
         cursor += timedelta(days=7)
     return result
@@ -121,7 +124,12 @@ def period_cell(summary, week):
     return '<td class="sheet-total" data-label="Pay period">' + (''.join(parts) or 'No period set') + '</td>'
 
 
-def render(weeks, totals=None, *, edit=False):
+def worked_label(seconds):
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"{hours}h {minutes:02d}m worked"
+
+
+def render(weeks, totals=None, *, edit=False, employee=False):
     summaries = {item["worker"]: item for item in totals or ()}
     e = lambda value: escape(str(value))
     hours = duration_label
@@ -143,15 +151,19 @@ def render(weeks, totals=None, *, edit=False):
                     button = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{s["id"]}">Correct</button>'
                               if edit and len(cell["shifts"]) > 1 else "")
                     finish = "Open" if s["open"] else clock(s["end"])
+                    worked = f'<p>{worked_label(s["worked"])}</p>' if employee else ""
                     shifts += (
                         f'<article class="{style}"><details>'
                         f'<summary>{e(clock(s["start"]))} – {e(finish)}{marker}</summary>'
                         f'<strong>{e(s["location"])}</strong><p>{left} {e(clock(s["start"]))}</p>'
                         f'<p class="{"sheet-open" if s["open"] else ""}">{right} {e(clock(s["end"]))}</p>'
                         f'<div class="sheet-bar" aria-hidden="true">{bars}</div>{breaks}'
-                        f'<p>{hours(s["paid"])} paid</p></details>{button}</article>'
+                        f'{worked}<p>{hours(s["paid"])} paid</p></details>{button}</article>'
                     )
                 total = f'<strong>{cell["paid"] / 3600:.2f} h</strong>' if shifts else '<span class="sheet-muted">—</span>'
+                if employee and shifts:
+                    total = (f'<div><strong>{worked_label(cell["worked"])}</strong><br>'
+                             f'<small>{cell["paid"] / 3600:.2f} h paid</small></div>')
                 if edit and len(cell["shifts"]) == 1:
                     shift_id = cell["shifts"][0]["id"]
                     total = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{shift_id}" '
@@ -163,12 +175,16 @@ def render(weeks, totals=None, *, edit=False):
                               f'on {e(day["label"])}">{caption}</button>')
                 editable_cell = ' data-time-cell' if edit else ''
                 cells += f'<td data-label="{e(day["label"])}"{editable_cell}>{total}{shifts}</td>'
-            cells += f'<td class="sheet-total" data-label="Week"><strong>{hours(row["paid"])}</strong></td>'
+            week_total = f'<strong>{hours(row["paid"])}</strong>'
+            if employee:
+                week_total = (f'<div><strong>{worked_label(row["worked"])}</strong><br>'
+                              f'<small>{hours(row["paid"])} paid</small></div>')
+            cells += f'<td class="sheet-total" data-label="Week">{week_total}</td>'
             if totals is not None:
                 cells += period_cell(summaries.get(row["worker"], dict(pay_periods=[], missing_schedules=[])), week)
             rows += f'<tr><th scope="row">{e(row["name"])}</th>{cells}</tr>'
         headings = ''.join(f'<th scope="col"><time datetime="{day["date"]}">{e(day["label"])}</time></th>' for day in week['days'])
-        headings += '<th scope="col">Week paid</th>'
+        headings += '<th scope="col">Week totals</th>' if employee else '<th scope="col">Week paid</th>'
         if totals is not None:
             headings += '<th scope="col" class="sheet-period">Pay period paid</th>'
         empty = f'<tr><td colspan="{len(week["days"]) + 2 + int(totals is not None)}">No time recorded for this range.</td></tr>'

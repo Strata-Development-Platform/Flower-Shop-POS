@@ -640,10 +640,11 @@ def terminal_week(db, worker, schedule, now, *, selected=None, compact=False):
     if compact:
         week = grid[0]
         row = week["rows"][0]
-        return {"week": {**dates, "paid": row["paid"], "zone": zone, "days": [
-            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}}
+        return {"week": {**dates, "worked": row["worked"], "paid": row["paid"], "zone": zone, "days": [
+            {"label": day["label"], "worked": cell["worked"], "paid": cell["paid"]}
+            for day, cell in zip(week["days"], row["cells"])]}}
     totals = timeclock_review.summaries(db, [worker], *args)
-    return {"week": dates, "weekly_grid": timeclock_grid.render(grid, totals)}
+    return {"week": dates, "weekly_grid": timeclock_grid.render(grid, totals, employee=True)}
 
 
 def my_time(db, user, now, query):
@@ -731,7 +732,7 @@ def my_time(db, user, now, query):
     grid = timeclock_grid.grids(cards, grid_first, grid_last, schedule["zone"], now, start, end,
                                [{"worker": user.id, "name": p["name"]}])
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
-            "weekly_grid": timeclock_grid.render(grid, comparison if mode == "week" else None),
+            "weekly_grid": timeclock_grid.render(grid, comparison if mode == "week" else None, employee=mode == "week"),
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat()),
             "display_zone": staff.location_time_zone(db, active),

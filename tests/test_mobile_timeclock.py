@@ -132,9 +132,8 @@ class MobileClockTest(unittest.TestCase):
         self.assertIn("nonce", self.post(self.phone, self.verify, self.staff_credentials))
 
     def test_punches_use_existing_cards_and_only_authorized_locations(self):
-        self.temporary_staff_password()
         with patch("app.mobile_timeclock.time", return_value=1794652200) as now:
-            auth = self.post(self.phone, self.verify, self.enroll())
+            auth = self.post(self.phone, self.verify, self.staff_credentials)
             data = {"nonce": auth["nonce"], "action": "in", "location": 1, "request_key": "one",
                     "worker": 999, "gps": self.gps}
             self.post(self.other, self.punch, data, 403)
@@ -144,9 +143,10 @@ class MobileClockTest(unittest.TestCase):
             self.post(self.phone, self.punch, dict(data, action="out"), 403)
             self.post(self.phone, self.punch, dict(data, gps=dict(self.gps, accuracy=50)), 403)
             del data["gps"]
-            for offset, action in [(600, "break_unpaid"), (900, "break_end"), (3600, "out")]:
+            for offset, action in [(600, "break_unpaid"), (900, "break_end"), (1200, "break_paid"),
+                                   (1800, "break_end"), (3600, "out")]:
                 now.return_value = 1794652200 + offset
-                auth = self.post(self.phone, self.verify, self.credentials)
+                auth = self.post(self.phone, self.verify, self.staff_credentials)
                 self.assertIn(action, auth["actions"])
                 payload = dict(data, nonce=auth["nonce"], action=action)
                 if action == "out":
@@ -157,9 +157,17 @@ class MobileClockTest(unittest.TestCase):
                     payload["gps"] = dict(self.gps, latitude=33.511, captured=now.return_value)
                 saved = self.post(self.phone, self.punch, payload)
                 self.assertEqual(self.post(self.phone, self.punch, payload), saved)
-            auth = self.post(self.phone, self.verify, self.credentials)
+            auth = self.post(self.phone, self.verify, self.staff_credentials)
             self.assertEqual(auth["status"], "off")
             self.assertEqual(auth["week"]["paid"], 3300)
+            self.assertEqual(auth["week"]["worked"], 2700)
+            self.assertEqual(sum(day["worked"] for day in auth["week"]["days"]), 2700)
+            self.assertEqual(sum(day["paid"] for day in auth["week"]["days"]), 3300)
+            with patch("app.timeclock_api.time", return_value=now.return_value):
+                mine = self.f.get(self.worker, "/api/timeclock/mine")
+                self.assertEqual(mine["range"]["worked"], auth["week"]["worked"])
+                self.assertIn("0h 45m worked", mine["weekly_grid"])
+                self.assertIn("0:55 (0.92 h) paid", mine["weekly_grid"])
             with self.f.main.get_db() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM time_cards WHERE worker=?", (self.uid,)).fetchone()[0], 1)
                 stamps = geo.stamps(db, first["card"])
@@ -186,6 +194,8 @@ class MobileClockTest(unittest.TestCase):
         prior = self.post(self.phone, route, browse)["week"]
         self.assertEqual((prior["start_day"], prior["end_day"]), ("2026-11-02", "2026-11-08"))
         self.assertEqual(len(prior["days"]), 7)
+        self.assertEqual(prior["worked"], 0)
+        self.assertTrue(all(day["worked"] == 0 for day in prior["days"]))
         self.assertEqual(self.post(self.phone, route, dict(browse, week=prior["next"]))["week"], auth["week"])
         now.return_value += 11
         self.post(self.phone, route, browse, 403)
