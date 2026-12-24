@@ -124,9 +124,23 @@ def period_cell(summary, week):
     return '<td class="sheet-total" data-label="Pay period">' + (''.join(parts) or 'No period set') + '</td>'
 
 
-def worked_label(seconds):
-    hours, minutes = divmod(seconds // 60, 60)
-    return f"{hours}h {minutes:02d}m worked"
+def employee_duration(seconds, *, stacked=False):
+    """Round each display independently from the recorded seconds."""
+    hours, minutes = divmod((seconds + 30) // 60, 60)
+    hundredths = (seconds + 18) // 36
+    decimal = f"{hundredths / 100:.2f} h"
+    duration = f"{hours}h {minutes:02d}m"
+    if stacked:
+        return f"<strong>{decimal}</strong><small>{duration}</small>"
+    return f"{decimal} ({duration})"
+
+
+def employee_totals(values):
+    return "".join(
+        f'<div class="sheet-period-item"><small>{key.title()}</small>'
+        f'{employee_duration(values[key], stacked=True)}</div>'
+        for key in ("worked", "paid")
+    )
 
 
 def render(weeks, totals=None, *, edit=False, employee=False):
@@ -151,7 +165,7 @@ def render(weeks, totals=None, *, edit=False, employee=False):
                     button = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{s["id"]}">Correct</button>'
                               if edit and len(cell["shifts"]) > 1 else "")
                     finish = "Open" if s["open"] else clock(s["end"])
-                    worked = f'<p>{worked_label(s["worked"])}</p>' if employee else ""
+                    worked = f'<p>{employee_duration(s["worked"])} worked</p>' if employee else ""
                     shifts += (
                         f'<article class="{style}"><details>'
                         f'<summary>{e(clock(s["start"]))} – {e(finish)}{marker}</summary>'
@@ -162,8 +176,7 @@ def render(weeks, totals=None, *, edit=False, employee=False):
                     )
                 total = f'<strong>{cell["paid"] / 3600:.2f} h</strong>' if shifts else '<span class="sheet-muted">—</span>'
                 if employee and shifts:
-                    total = (f'<div><strong>{worked_label(cell["worked"])}</strong><br>'
-                             f'<small>{cell["paid"] / 3600:.2f} h paid</small></div>')
+                    total = employee_totals(cell)
                 if edit and len(cell["shifts"]) == 1:
                     shift_id = cell["shifts"][0]["id"]
                     total = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{shift_id}" '
@@ -177,8 +190,7 @@ def render(weeks, totals=None, *, edit=False, employee=False):
                 cells += f'<td data-label="{e(day["label"])}"{editable_cell}>{total}{shifts}</td>'
             week_total = f'<strong>{hours(row["paid"])}</strong>'
             if employee:
-                week_total = (f'<div><strong>{worked_label(row["worked"])}</strong><br>'
-                              f'<small>{hours(row["paid"])} paid</small></div>')
+                week_total = employee_totals(row)
             cells += f'<td class="sheet-total" data-label="Week">{week_total}</td>'
             if totals is not None:
                 cells += period_cell(summaries.get(row["worker"], dict(pay_periods=[], missing_schedules=[])), week)

@@ -25,6 +25,12 @@ class CalendarTests(unittest.TestCase):
                                  (date.fromisoformat(first), date.fromisoformat(last)))
         self.assertIsNone(timeclock.period_bounds(self.schedule("custom"), date(2026, 2, 1)))
 
+    def test_employee_hours_keep_hundredths_and_round_minutes_from_seconds(self):
+        for seconds, expected in [(0, "0.00 h (0h 00m)"), (31536, "8.76 h (8h 46m)"),
+                                  (31524, "8.76 h (8h 45m)"), (3570, "0.99 h (1h 00m)"),
+                                  (144000, "40.00 h (40h 00m)")]:
+            self.assertEqual(timeclock_grid.employee_duration(seconds), expected)
+
     def test_employee_grid_sums_work_before_formatting_open_and_overnight_shifts(self):
         start = timeclock.timestamp("2026-12-21T00:00:00-05:00")
         midnight = start + 86400
@@ -41,10 +47,10 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual([cell["worked"] for cell in row["cells"]], [3335, 2735, 0, 0, 0, 0, 0])
         self.assertEqual((row["worked"], row["paid"]), (6070, 6670))
         html = timeclock_grid.render(grid, employee=True)
-        for duration in ("0h 55m", "0h 45m", "1h 41m"):
-            self.assertIn(f"<strong>{duration} worked</strong>", html)
+        for decimal, duration in (("0.93", "0h 56m"), ("0.76", "0h 46m"), ("1.69", "1h 41m")):
+            self.assertIn(f"<small>Worked</small><strong>{decimal} h</strong><small>{duration}</small>", html)
         self.assertIn("On clock as of", html)
-        self.assertIn("1:51:10 (1.85 h) paid", html)
+        self.assertIn("<small>Paid</small><strong>1.85 h</strong><small>1h 51m</small>", html)
 
     def test_workday_split_and_dst_count_actual_elapsed_seconds(self):
         schedule = self.schedule(day_time="04:00", week_start=6, week_time="01:30")
