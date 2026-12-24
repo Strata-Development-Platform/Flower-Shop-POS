@@ -102,6 +102,7 @@ function lock(value) {
 }
 
 function hours(seconds) {
+  if (!Number.isFinite(seconds)) return "—";
   const minutes = Math.floor(seconds / 60);
   return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
 }
@@ -149,13 +150,16 @@ function showWeek(week) {
     button.disabled = !week[button.dataset.week];
     if (button.dataset.week === "current") button.disabled = week.current === week.start_day;
   }
-  el("total").textContent = hours(week.paid);
+  el("total").textContent = hours(week.worked) + " worked · " + hours(week.paid) + " paid";
   el("days").replaceChildren();
   for (const day of week.days) {
-    const label = document.createElement("dt"), value = document.createElement("dd");
+    const row = el("days").insertRow();
+    const label = document.createElement("th");
+    label.scope = "row";
     label.textContent = day.label;
-    value.textContent = hours(day.paid);
-    el("days").append(label, value);
+    row.append(label);
+    row.insertCell().textContent = hours(day.worked);
+    row.insertCell().textContent = hours(day.paid);
   }
 }
 

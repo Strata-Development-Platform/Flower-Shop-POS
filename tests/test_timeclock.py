@@ -2,7 +2,7 @@
 from datetime import date
 import unittest
 
-from app import timeclock
+from app import timeclock, timeclock_grid
 
 
 class CalendarTests(unittest.TestCase):
@@ -24,6 +24,27 @@ class CalendarTests(unittest.TestCase):
                 self.assertEqual(timeclock.period_bounds(self.schedule(frequency), date.fromisoformat(target)),
                                  (date.fromisoformat(first), date.fromisoformat(last)))
         self.assertIsNone(timeclock.period_bounds(self.schedule("custom"), date(2026, 2, 1)))
+
+    def test_employee_grid_sums_work_before_formatting_open_and_overnight_shifts(self):
+        start = timeclock.timestamp("2026-12-21T00:00:00-05:00")
+        midnight = start + 86400
+        cards = [
+            dict(id=1, worker=1, location_name="Shop", started=midnight - 3600, ended=midnight + 1800,
+                 breaks=[dict(kind="paid", started=midnight - 300, ended=midnight + 300)]),
+            dict(id=2, worker=1, location_name="Shop", started=midnight + 3600, ended=None,
+                 breaks=[dict(kind="unpaid", started=midnight + 4835, ended=None)]),
+            dict(id=3, worker=1, location_name="Shop", started=start, ended=start + 35, breaks=[]),
+        ]
+        grid = timeclock_grid.grids(cards, "2026-12-21", "2026-12-27", "America/New_York",
+                                    midnight + 5400, start, start + 7 * 86400)
+        row = grid[0]["rows"][0]
+        self.assertEqual([cell["worked"] for cell in row["cells"]], [3335, 2735, 0, 0, 0, 0, 0])
+        self.assertEqual((row["worked"], row["paid"]), (6070, 6670))
+        html = timeclock_grid.render(grid, employee=True)
+        for duration in ("0h 55m", "0h 45m", "1h 41m"):
+            self.assertIn(f"<strong>{duration} worked</strong>", html)
+        self.assertIn("On clock as of", html)
+        self.assertIn("1:51:10 (1.85 h) paid", html)
 
     def test_workday_split_and_dst_count_actual_elapsed_seconds(self):
         schedule = self.schedule(day_time="04:00", week_start=6, week_time="01:30")
