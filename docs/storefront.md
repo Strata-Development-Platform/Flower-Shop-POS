@@ -59,11 +59,59 @@ Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-o
 ### Assign Virginia Heritage
 
 1. Deploy the release containing `themes/virginia-heritage`. If the server uses a custom theme directory, install that package there as well.
-2. Sign in as a POS administrator on the intended shop. Open `/api/operator/website`, authenticate as the hosting operator, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
+2. Open the intended shop in the Strata console or use its legacy hosting controls, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
 3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Assign an optional cover photo under Categories. Otherwise the theme selects a product photo, avoiding repeated images when possible and checking child collections if needed. All collections remain accessible through the catalog.
 4. Check the featured order, locations, hours, custom pages and links in **Preview saved draft**. Verify the public address, redirects, delivery and checkout configuration before publishing and enabling the website. Staff continue at `/pos`. To revert the design, reassign the previous one on the operator page.
 
-### Hidden operator page
+### Central Strata theme deployment
+
+Use **one** dedicated Strata console for the fleet. The only new sign-in is `strata-admin` on this console. Its password verifier, signing key, session database and shop list stay on the central host. Enrolled shops receive the public verification key, the console origin and their own ZIP approvals. They have no operator password. The console has no staff, customer, order, payment or website publishing routes.
+
+#### Set up the console once
+
+Run the release on a dedicated Strata HTTPS origin. Use a separate unprivileged service user, a private persistent directory (0700) outside the release and the POS virtual environment with the current requirements installed. Keep `STRATA_THEME_CONSOLE_FILE` in the **console service** environment. Do not give the service a customer database or POS environment. Run from the directory containing `app` and `src`.
+
+```sh
+export STRATA_THEME_CONSOLE_FILE=/var/lib/strata-theme-console/private/console.json
+python -m src.configure_theme_operator init --origin https://themes.example.com
+python -m src.configure_theme_operator add-shop --shop https://flowers.example.com
+python -m uvicorn app.theme_console:app --host 127.0.0.1 --port 8010
+```
+
+Choose a unique password in the two hidden terminal prompts and save it in the password manager for the console origin. Protect the 0600 console file and its backups as credentials. Copy only the **public verification key** from the terminal output to shop enrollment. Use `python -m src.configure_theme_operator show-key` to display it again. Configure the console process under a service supervisor with HTTPS at the reverse proxy, preserving Host and scheme. Trust forwarded headers only from the actual proxy. Keep clocks synchronized. Allow an upload of at least 17 MiB and enough time for validation on both proxies.
+
+#### Enroll each shop
+
+Verify the customer's canonical HTTPS address first. Register that exact address with `add-shop` on the console. Use the customer's own service user and separate private storage. Set these variables in the **POS service** and provisioning shell, never the console secret path. Use real absolute paths outside the application and web root. The service needs read access to the 0600 enrollment file and write access to its own theme directory. Preserve any currently assigned bundled design before switching to an external theme directory.
+
+```sh
+export POS_STOREFRONT_ORIGIN=https://flowers.example.com
+export POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/shop/storefront-themes
+export POS_THEME_OPERATOR_FILE=/var/lib/flower-shop-pos/shop/private/enrollment.json
+python -m src.configure_theme_operator enroll --console https://themes.example.com \
+  --public-key PUBLIC_VERIFICATION_KEY --sha256 REVIEWED_ZIP_SHA256
+```
+
+Replace the two placeholders with the public key and the lowercase SHA-256 of the reviewed ZIP. Keep the ZIP private. Review templates, CSS, allowed origins and asset rights before approving. Omit `--sha256` for a shop that only needs existing designs. Restart the POS with the new environment. If an earlier test of this branch used a shop-local login file, provision a fresh enrollment path and retire the old file. There is no local password fallback when the enrollment setting is present. Keep the setting present to fail closed if the enrollment file is missing.
+
+The console must be able to reach each enrolled shop over verified HTTPS. Its server sends short-lived, single-use signed commands to `POST /api/operator/website/themes`. Preserve the Authorization header privately, keep it out of logs and disable redirects for this path. The shop checks the issuer, public key, destination, action, payload and expiry. It records used command IDs independently of staff sessions. Neither staff cookies nor the central browser cookie authorize these requests. The public demo cannot enroll through its website.
+
+#### Deploy from a browser
+
+1. Open `https://themes.example.com/api/operator/website` using the actual central hostname. An enrolled shop's `/api/operator/website` also redirects to its page on the console. Verify the central origin before authorizing browser-assisted sign-in. Never put credentials in chat, URLs, command arguments or logs.
+2. Sign in once. Use **All shops** to switch between registered storefronts during the 15-minute session. Check the selected domain before each change. Sign out when finished.
+3. Choose **Install theme** with the original approved ZIP. The console checks the selected shop's approval and manifest origins before sending the archive. The POS independently repeats both checks, validates representative pages and installs only declared files. Packages use `design-id/theme.json` in the restricted contract, up to 16 MiB compressed and 32 MiB expanded. Use a new ID for a staged revision. Existing and assigned IDs cannot be overwritten from the browser.
+4. Record the current design and hosting setting. Select the design and choose **Save hosting settings**. A change to a live site's design takes effect immediately. Disabling hosting also clears activation. Reassign the previous design here to roll back. Preview, publication and activation remain separate POS administrator actions. Installations and settings changes appear in the shop audit log.
+
+#### Access changes
+
+Run `python -m src.configure_theme_operator reset` **only on the console** to rotate the password for the fleet. The public key and approvals stay valid. Use `python -m src.configure_theme_operator remove-shop --shop https://flowers.example.com` to stop issuing commands to a shop. A password or shop list change expires all console sessions. Commands already issued expire within 90 seconds. To disconnect immediately, remove the shop enrollment file while keeping `POS_THEME_OPERATOR_FILE` set. To replace a signing key, create a new central configuration and enroll the shops with its new public key.
+
+On the individual POS, use `python -m src.configure_theme_operator approve --sha256 REVIEWED_ZIP_SHA256` or `python -m src.configure_theme_operator revoke --sha256 REVIEWED_ZIP_SHA256`. These change future upload permissions for that installation only. Removing an approval leaves already installed files and assignments in place.
+
+### Legacy hosting controls
+
+Installations without `POS_THEME_OPERATOR_FILE` retain their previous sign-in and have no browser upload capability.
 
 An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
 
@@ -80,7 +128,7 @@ Include **Website and reference content** in POS backups for website drafts, pho
 
 ## External design packages (theme contract 1)
 
-Install a trusted, reviewed directory under a host-controlled location outside the application release, for example `/var/lib/flower-shop-pos/storefront-themes/floral-custom/`. Set `POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/storefront-themes` and `POS_STOREFRONT_DESIGN=floral-custom`. Restart the service after changing its environment. The shop editor cannot change either setting. Keep the theme directory read-only to the POS service and inaccessible to ordinary shop administrators.
+Install a trusted, reviewed directory under a host-controlled location outside the application release, for example `/var/lib/flower-shop-pos/storefront-themes/floral-custom/`. Set `POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/storefront-themes` and `POS_STOREFRONT_DESIGN=floral-custom`. Restart the service after changing its environment. The shop editor cannot change either setting. For CLI-only deployments, keep the theme directory read-only to the POS service. Always keep it inaccessible to ordinary shop administrators.
 
 Example theme.json:
 

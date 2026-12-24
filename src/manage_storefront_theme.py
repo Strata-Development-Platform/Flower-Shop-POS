@@ -57,7 +57,7 @@ def copy_package(source, destination):
         target.write_bytes(data)
 
 
-def install(source, root):
+def install(source, root, *, new_only=False):
     source = Path(source).absolute()
     key = theme_id(source.name)
     if source.resolve() != source or not source.is_dir():
@@ -67,9 +67,17 @@ def install(source, root):
         raise ValueError("Choose a separate source package.")
     with locked(root), tempfile.TemporaryDirectory(prefix=".theme-stage-", dir=root) as temp:
         staging = Path(temp) / key
+        if new_only and (root / key).exists():
+            raise ValueError("This design is already installed.")
         copy_package(source, staging)
         label, routes = validate(staging)
         current = checked_dir(root / key)
+        if new_only:
+            # Never replace a running design or its rollback copy from the web.
+            if current.exists():
+                raise ValueError("This design is already installed.")
+            staging.rename(current)
+            return label, routes
         history = checked_dir(root / ".previous")
         history.mkdir(exist_ok=True)
         previous = checked_dir(history / key)
@@ -121,11 +129,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path, help="Configured external theme directory")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("install").add_argument("source", type=Path)
+    installer = commands.add_parser("install")
+    installer.add_argument("source", type=Path)
+    installer.add_argument("--new-only", action="store_true", help="Do not replace existing designs")
     commands.add_parser("rollback").add_argument("theme")
     args = parser.parse_args()
     try:
-        result = install(args.source, args.root) if args.command == "install" else rollback(args.root, args.theme)
+        result = (install(args.source, args.root, new_only=args.new_only)
+                  if args.command == "install" else rollback(args.root, args.theme))
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Theme operation failed: {exc}\n")
     print(f"{result[0]}: {result[1]} routes validated. Host design assignment unchanged.")

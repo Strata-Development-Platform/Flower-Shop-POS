@@ -3,20 +3,26 @@ from contextlib import closing
 from hashlib import pbkdf2_hmac
 from hmac import compare_digest
 from html import escape
+import json
 import os
 from pathlib import Path
+import sqlite3
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from jwt import InvalidTokenError
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, storefront, storefront_themes
+    from . import staff, storefront, storefront_themes, theme_operator, theme_upload
+    from .request_payloads import bounded_body
 else:
-    import staff, storefront, storefront_themes
+    import staff, storefront, storefront_themes, theme_operator, theme_upload
+    from request_payloads import bounded_body
 
 OPERATOR_DIGEST = "d5c9f502376c1396240b64117c5b5381cde2a4e93b3b651cfe4543c86d0482ee"
-ROOT = "/api/operator/website"
+ROOT = theme_operator.ROOT
+PRIVATE_HEADERS = theme_operator.HEADERS
 
 
 def authenticate(username, password):
@@ -42,19 +48,19 @@ def available_themes():
     return sorted(themes.items())
 
 
-def manage(pos, action, hosting, design):
+def manage(pos, action, hosting, design, *, actor=None):
+    themes = dict(available_themes())
     with closing(pos.get_rw()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        themes = dict(available_themes())
         if action == "save":
             if hosting not in ("0", "1") or design not in themes:
                 raise ValueError("Choose an available design and hosting setting.")
+            db.execute("BEGIN IMMEDIATE")
             if hosting == "0" or not storefront.hosting_available(db):
                 storefront.set_activation(db, False)
             for key, value in (("operator_storefront_hosting", hosting), ("operator_storefront_design", design)):
                 old = storefront.operator_setting(db, key, "")
                 db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)", (key, value))
-                pos.audit(db, "storefront", "hosting", key, old, value)
+                pos.audit(db, "storefront", "hosting", key, old, value, **({"actor": actor} if actor else {}))
         return storefront.hosting_available(db), storefront.design_key(db), themes
 
 
@@ -74,19 +80,94 @@ def page(hosting=None, design=None, themes=None, message=""):
     return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Website hosting management</title></head><body><main><h1>Website hosting management</h1>' + status + '<form method="post" action="' + ROOT + '"><label>Operator username <input name="username" autocomplete="username" required></label><label>Operator password <input name="password" type="password" autocomplete="current-password" required></label>' + controls + '</form></main></body></html>', headers={"Cache-Control":"no-store", "X-Robots-Tag":"noindex, nofollow", "Content-Security-Policy":"default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"})
 
 
+def install_package(pos, account, payload):
+    with closing(pos.get_db()) as db:
+        current = storefront.design_key(db)
+    key, digest = theme_upload.install_zip(account, payload, current=current)
+    with closing(pos.get_rw()) as db, db:
+        pos.audit(db, "storefront", key, "theme_zip_sha256", None, digest, actor=theme_operator.USERNAME)
+    return key
+
+
+def execute_command(pos, account, action, body):
+    installed = None
+    if action == "install":
+        installed = install_package(pos, account, body)
+    if action == "save":
+        selection = json.loads(body)
+        if (not isinstance(selection, dict) or set(selection) != {"design", "hosting"}
+                or not isinstance(selection["design"], str)):
+            raise ValueError("Choose a design and hosting setting.")
+        state = manage(pos, "save", selection["hosting"], selection["design"], actor=theme_operator.USERNAME)
+    else:
+        state = manage(pos, "view", None, None)
+    hosting, design, themes = state
+    return {"origin": account.origin, "hosting": hosting, "design": design,
+            "themes": themes, "approved": sorted(account.approved), "installed": installed}
+
+
 def install(pos):
+    def denied():
+        return JSONResponse({"error": "Access denied."}, 403, headers=PRIVATE_HEADERS)
+
+    def unavailable():
+        return JSONResponse({"error": "Check the shop's theme enrollment."}, 503, headers=PRIVATE_HEADERS)
+
+    async def enrollment(request):
+        if (not theme_operator.enabled() or pos.DEMO_MODE or getattr(pos, "LIVE_DEMO", False)
+                or request.url.scheme != "https"):
+            return None
+        account = await run_in_threadpool(theme_operator.read_enrollment)
+        if theme_operator.origin(str(request.base_url)) == account.origin:
+            return account
+
+    @pos.app.post(theme_operator.COMMAND, include_in_schema=False)
+    async def operator_command(request: Request):
+        # No browser cookies or staff passwords authorize this server-to-server endpoint.
+        try:
+            account = await enrollment(request)
+            if not account:
+                return denied()
+            claims = theme_operator.verify_command(account, request.headers.get("authorization", ""))
+        except (InvalidTokenError, ValueError, TypeError, RecursionError, OverflowError):
+            return denied()
+        except OSError:
+            return unavailable()
+        action = claims["action"]
+        body = bytes(await bounded_body(request, theme_upload.MAX_ZIP if action == "install" else 2048))
+        try:
+            if not await run_in_threadpool(theme_operator.consume_command, account, claims, body):
+                return denied()
+            result = await run_in_threadpool(execute_command, pos, account, action, body)
+        except (ValueError, RecursionError):
+            return JSONResponse({"error": "Check the package or design selection."}, 400, headers=PRIVATE_HEADERS)
+        except (OSError, sqlite3.Error):
+            return unavailable()
+        return JSONResponse(result, headers=PRIVATE_HEADERS)
+
     def allowed(request):
         user = staff.CURRENT.get()
         return not pos.DEMO_MODE and request.url.scheme == "https" and user and user.admin and not user.must_change_password
 
     @pos.app.get(ROOT, include_in_schema=False)
     async def website_operator_page(request: Request):
+        if theme_operator.enabled():
+            try:
+                account = await enrollment(request)
+            except (OSError, ValueError, RecursionError):
+                return unavailable()
+            if not account:
+                return denied()
+            target = account.issuer + ROOT + "/shops/" + storefront_themes._origin_host(account.origin)
+            return RedirectResponse(target, 303, headers=PRIVATE_HEADERS)
         if not allowed(request):
             return JSONResponse({"error":"Access denied."}, 403)
         return page()
 
     @pos.app.post(ROOT, include_in_schema=False)
     async def website_operator_action(request: Request):
+        if theme_operator.enabled():
+            return denied()
         if not allowed(request):
             return JSONResponse({"error":"Access denied."}, 403)
         if not await run_in_threadpool(pos.reserve_auth_attempt, request.client.host if request.client else None):

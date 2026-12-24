@@ -48,6 +48,12 @@ def _origin_host(value):
 
 
 def _check_access(manifest):
+    # Only the operator controls this value. Never use request headers, aliases,
+    # a restored database or the shop-editable website URL to grant access.
+    check_installation(manifest, os.environ.get("POS_STOREFRONT_ORIGIN"))
+
+
+def check_installation(manifest, configured_origin):
     # A separate contract makes older releases reject restricted packages too.
     if manifest["engine_version"] == "1":
         if "allowed_origins" in manifest:
@@ -59,9 +65,7 @@ def _check_access(manifest):
     approved = {_origin_host(origin) for origin in origins}
     if None in approved:
         raise ValueError("Invalid approved storefront origin.")
-    # Only the operator controls this value. Never use request headers, aliases,
-    # a restored database or the shop-editable website URL to grant access.
-    if _origin_host(os.environ.get("POS_STOREFRONT_ORIGIN")) not in approved:
+    if _origin_host(configured_origin) not in approved:
         raise ThemeUnavailable("This design is unavailable for this installation.")
 
 

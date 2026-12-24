@@ -243,6 +243,7 @@ app/static/vendor/zxing-browser.min.js
 app/static/vendor/zxing-notices.txt
 app/static/warm-florist-workshop.webp
 app/static/web-orders.js
+app/static/theme-operator.css
 app/static/wire-out.js
 app/static/workspaces.js
 app/store_credit.py
@@ -256,10 +257,14 @@ app/storefront_schedule.py
 app/storefront_payments.py
 app/storefront_themes.py
 app/storefront_visitors.py
+app/theme_console.py
+app/theme_operator.py
+app/theme_upload.py
 app/templates/credits-footer.html
 app/templates/demo-login.html
 app/templates/login.html
 app/templates/network-setup.html
+app/templates/theme-operator.html
 app/terminal_print_api.py
 app/terminal_print_profiles.py
 app/terminal_print_queue.py
@@ -369,6 +374,7 @@ src/init_clean.py
 src/demo-photos/weddings.webp
 src/live_demo.py
 src/manage_storefront_theme.py
+src/configure_theme_operator.py
 src/package_clean.py
 src/preview_payment_details.py
 src/repair_payment_details.py
