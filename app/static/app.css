@@ -862,6 +862,17 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .website-editor details > summary { cursor: pointer; font-weight: 650; }
 .website-editor details[open] > summary { margin-bottom: .65rem; }
 .website-editor .website-thumb { max-width: 7rem; max-height: 5rem; border-radius: .3rem; object-fit: contain; }
+.website-editor .website-banner { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr)); max-width: 64rem; }
+.website-banner > div { min-width: 0; }
+.website-banner label { display: block; margin-bottom: .8rem; }
+.website-banner input, .website-banner select { min-width: 0; max-width: 100%; }
+.website-banner button { margin-bottom: 1rem; }
+.website-banner [data-banner-sample] { display: block; width: 100%; aspect-ratio: 1.7; object-fit: cover; border-radius: .45rem; }
+.website-banner [data-banner-sample].original { object-fit: contain; background: var(--soft); }
+.website-banner .focus-left { object-position: left; }
+.website-banner .focus-right { object-position: right; }
+.website-banner .focus-top { object-position: top; }
+.website-banner .focus-bottom { object-position: bottom; }
 .website-editor .website-product-item > summary { list-style: none; }
 .website-editor .website-product-item > summary::-webkit-details-marker { display: none; }
 .website-editor .website-product-card { display: flex; align-items: flex-start; gap: .8rem; min-width: 0; }

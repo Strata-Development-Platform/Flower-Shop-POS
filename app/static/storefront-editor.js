@@ -140,10 +140,11 @@ async function localStorefrontDraft(draft, pack, upload) {
 
 async function bindStorefrontSettings(panel, focusProduct = null) {
   const endpoint = "/api/admin/storefront";
-  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
+  const tabs = [["shop", "Shop details"], ["banners", "Seasonal banners"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
     ["addons", "Website add-ons"], ["frontpage", "Front page products"],
     ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["marketing", "Marketing"], ["publishing", "Publish"]];
   let current = focusProduct ? "catalog" : "shop", model, draft, dirty = false, busy = false;
+  let bannerKey;
   const posEdits = new Map();
   let search = "", catalogPage = 1, lookupVersion = 0, addonSearch = "";
   let orderStatus = "new", orderVersion = 0;
@@ -156,7 +157,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     <section class="website-editor">
       <div class="bar"><h3>${focusProduct ? "Product details" : "Website"}</h3><span class="sub" data-live-label></span></div>
       <div class="bar" aria-label="Website settings" ${focusProduct ? "hidden" : ""}>${tabs.map(([key,label]) =>
-        `<button type="button" class="secondary" data-website-tab="${key}">${label}</button>`).join("")}</div>
+        `<button type="button" class="secondary" data-website-tab="${key}"${key === "banners" ? " hidden" : ""}>${label}</button>`).join("")}</div>
       <div data-website-fields></div>
       <div class="bar">
         <button type="button" data-website-save disabled>Save draft</button>
@@ -539,6 +540,53 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
        </details>`;
   }
 
+  function showBanners() {
+    const {slots, active, day, zone} = model.banners;
+    const scheduledDay = new Date(day + "T12:00:00").toLocaleDateString("en-US", {dateStyle:"long"});
+    const scheduled = slots.find(slot => slot.key === active);
+    const slot = slots.find(item => item.key === bannerKey) || scheduled;
+    bannerKey = slot.key;
+    const root = "shop.banners." + slot.key;
+    const overrides = draft.shop.banners ||= {};
+    const row = overrides[slot.key] ||= {};
+    const photo = row.photo ? endpoint + "/photos/" + encodeURIComponent(row.photo)
+                            : endpoint + "/preview/assets/theme/" + slot.image;
+    function choices(holiday) {
+      return slots.filter(item => !!item.holiday === holiday).map(item =>
+        `<option value="${esc(item.key)}"${item === slot ? " selected" : ""}>${esc(item.label)}${overrides[item.key]?.skip ? " (skipped)" : ""}</option>`).join("");
+    }
+    return `<h4>Seasonal banners</h4>
+      <p><strong>${esc(scheduled.label)}</strong> is scheduled in the saved draft for ${esc(scheduledDay)}.</p>
+      <p class="sub">The homepage changes automatically at local midnight. Holidays take precedence over seasons.
+        When dates overlap, the nearest holiday wins. Store hours and checkout dates are separate.
+        The shop uses ${esc(zone)} for scheduling.</p>
+      <div class="website-banner">
+        <div>
+          <label>Choose a season or holiday
+            <select data-banner-picker>
+              <optgroup label="Seasons">${choices(false)}</optgroup>
+              <optgroup label="Holidays">${choices(true)}</optgroup>
+            </select>
+          </label>
+          <p><strong>${esc(slot.label)}</strong> · ${esc(slot.period)}</p>
+          <img data-banner-sample class="${row.photo ? "focus-" + esc(row.focus || "center") : "original"}" src="${esc(photo)}" alt="${esc(slot.label)} banner">
+          <p class="sub">${row.photo ? "Your uploaded photo · Approximate crop" : "Original theme photo · Full image"}</p>
+        </div>
+        <div>
+          <label>Replace ${esc(slot.label)} photo
+            <input type="file" accept="image/jpeg,image/png,image/webp" data-web-photo="${esc(root)}">
+          </label>
+          <p class="sub">Choose a wide photo with the flowers near the center or right. Keep important details away from the edges.</p>
+          ${row.photo ? `${field(root + ".photo_alt", "Describe the photo for visitors who cannot see it")}
+            ${field(root + ".focus", "Keep this part in view", {options:[["center","Center"],["top","Top"],["bottom","Bottom"],["left","Left"],["right","Right"]]})}
+            <button type="button" class="secondary" data-restore-banner>Restore original photo</button>` : ""}
+          ${slot.holiday ? field(root + ".skip", "Skip this holiday when rotating banners", {type:"checkbox"}) : ""}
+          <p>Save the draft, check the full banner, then publish when ready. Selecting a banner here only changes what you edit.</p>
+          <a data-banner-preview href="${endpoint}/preview/?banner=${encodeURIComponent(slot.key)}" target="_blank" rel="noopener">Preview saved ${esc(slot.label)} banner</a>
+        </div>
+      </div>`;
+  }
+
   function showShop() {
     return `<h4>Shop details</h4>${heritageFields()}${textFields("shop", [
       ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
@@ -546,7 +594,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ["announcement", "Announcement or holiday notice"], ["order_url", "Online ordering link (optional)", {type:"url"}],
     ])}<h5>Website logo</h5><div class="bar">${get("shop.logo") ? `<img class="website-thumb" src="${endpoint}/photos/${encodeURIComponent(get("shop.logo"))}" alt="Current website logo"><button type="button" class="secondary" data-clear-web-logo>Remove logo</button>` : ""}
       <label>${get("shop.logo") ? "Replace logo" : "Upload logo"} <input type="file" accept="image/jpeg,image/png,image/webp" data-web-logo></label></div>
-      <h5>Homepage photo</h5>${photoFields("shop")}
+      ${model.banners ? '<p>Use the <strong>Seasonal banners</strong> tab for homepage photos. The standard photo remains available for sharing.</p>' : ""}
+      <h5>${model.banners ? "Standard website photo" : "Homepage photo"}</h5>${photoFields("shop")}
       <h5>Customer services</h5>
       ${localFields()}
       ${field("shop.hide_sold_out", "Hide sold-out items on the website", {type:"checkbox"})}
@@ -1035,9 +1084,11 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   function draw(focusPath) {
+    panel.querySelector('[data-website-tab="banners"]').hidden = !model.banners;
+    if (current === "banners" && !model.banners) current = "shop";
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
-    fields.innerHTML = focusProduct ? showFocusedProduct() : ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
+    fields.innerHTML = focusProduct ? showFocusedProduct() : ({shop:showShop, banners:showBanners, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
       marketing:showMarketing, inbox:showInbox, orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath ||
@@ -1122,6 +1173,12 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   fields.oninput = event => {
+    if (event.target.matches("[data-banner-picker]")) {
+      bannerKey = event.target.value;
+      draw();
+      fields.querySelector("[data-banner-picker]").focus();
+      return;
+    }
     if (event.target.matches("[data-checkout-addon-search]")) {
       addonSearch = event.target.value;
       renderCheckoutAddons();
@@ -1160,6 +1217,9 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const path = event.target.dataset.websiteValue;
     if (!path) return;
     set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);
+    if (path.startsWith("shop.banners.") && path.endsWith(".focus")) {
+      fields.querySelector("[data-banner-sample]").className = "focus-" + event.target.value;
+    }
     if (path.endsWith(".pictured") && event.target.checked) {
       const list = path.split(".").slice(0, 3).join(".");
       for (const box of fields.querySelectorAll('input[data-website-value$=".pictured"]')) {
@@ -1274,12 +1334,19 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const file = event.target.files[0];
     event.target.disabled = true;
     const target = get(path);
+    const bannerUpload = path.startsWith("shop.banners.");
+    if (bannerUpload) {
+      if (busy) { event.target.disabled = false; return; }
+      busy = true;
+      updateActions();
+    }
     status.textContent = "Uploading photo…";
     try {
       const response = await fetch(endpoint + "/photos", {method:"POST", body:file, headers:staffLocationHeaders()});
       const result = await response.json();
       if (!response.ok || !result.photo) throw new Error(result.error || result.detail || "The photo could not be uploaded.");
       if (get(path) !== target) return;
+      if (bannerUpload) Object.assign(target, {photo_alt:"", focus:"center"});
       target.photo = result.photo;
       changed();
       draw(path);
@@ -1287,6 +1354,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       status.textContent = error.message;
     } finally {
       event.target.disabled = false;
+      if (bannerUpload) { busy = false; updateActions(); }
     }
   };
   fields.onsubmit = event => {
@@ -1402,6 +1470,10 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       const index = Number(pieces.pop()), key = pieces.join(".");
       get(key).splice(index, 1);
       if (key === "products") model.catalog.splice(index, 1);
+      changed(); draw();
+    } else if (button.hasAttribute("data-restore-banner")) {
+      const banners = draft.shop.banners;
+      banners[bannerKey] = {skip:!!banners[bannerKey].skip};
       changed(); draw();
     } else if (button.hasAttribute("data-clear-web-logo")) {
       set("shop.logo", ""); changed(); draw("shop");

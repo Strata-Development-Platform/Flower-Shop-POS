@@ -8,6 +8,11 @@ from jinja2 import StrictUndefined, TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup
 
+if __package__:
+    from . import storefront_banners
+else:
+    import storefront_banners
+
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 FILE = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+")
 SECTIONS = {"home", "catalog", "products", "collections", "checkout", "contact",
@@ -158,6 +163,7 @@ class Theme:
             if not isinstance(name, str) or not name.startswith("assets/") or Path(name).suffix not in ASSETS:
                 raise ValueError("Invalid storefront theme asset.")
             read_file(root, name, MAX_ASSET)
+        self.banners = storefront_banners.check_calendar(manifest.get("seasonal_banners", {}), self.assets)
 
     def compile(self, name):
         try:

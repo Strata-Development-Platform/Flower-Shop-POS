@@ -248,6 +248,7 @@ app/static/wire-out.js
 app/static/workspaces.js
 app/store_credit.py
 app/storefront.py
+app/storefront_banners.py
 app/storefront_operator.py
 app/storefront_marketing.py
 app/storefront_orders.py

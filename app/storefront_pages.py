@@ -13,9 +13,9 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from jinja2 import Environment
 
 if __package__:
-    from . import storefront_themes, storefront_rich, order_occasions
+    from . import storefront_banners, storefront_themes, storefront_rich, order_occasions
 else:
-    import storefront_themes, storefront_rich, order_occasions
+    import storefront_banners, storefront_themes, storefront_rich, order_occasions
 
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
 FAVICON = "/assets/flower-shop-pos-64.png"
@@ -1289,7 +1289,21 @@ def schedule_notice(note):
             f'<div class="flower-notice-dates">{dates}{hours}</div></div>{message}</div>')
 
 
-def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar=""):
+def banner_context(slots, shop, path, today, preview_key):
+    overrides = shop.get("banners", {})
+    key = preview_key if preview_key in slots else storefront_banners.active(slots, overrides, today)
+    slot = slots[key]
+    replacement = overrides.get(key, {})
+    photo = replacement.get("photo", "")
+    custom = bool(ASSET.fullmatch(photo))
+    asset = "/assets/" + photo if custom else "/assets/theme/" + slot["image"].removeprefix("assets/")
+    return {"key": key, "label": slot["label"], "content": slot.get("content", {}),
+            "photo_url": relative(path, asset), "custom": custom,
+            "photo_alt": (replacement.get("photo_alt") or "") if custom else slot["alt"],
+            "focus": replacement.get("focus", "center") if custom else "center"}
+
+
+def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar="", shop_day=None):
     theme = None
     if demo_bar and not builtin_only:
         theme = storefront_themes.load_demo(design)
@@ -1313,7 +1327,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
         return (theme.css(), "text/css") if theme else None
     if path == "/storefront.json":
         # Keep internal editor data and the POS schema away from integrators.
-        public = {**data, "locations": [{k: v for k, v in row.items() if k not in {"review_store", "review_url"}}
+        public = {**data, "shop": {k: v for k, v in shop.items() if k != "banners"},
+                  "locations": [{k: v for k, v in row.items() if k not in {"review_store", "review_url"}}
                                            for row in data["locations"]]}
         return json.dumps({"schema_version": 1, "currency": "USD", **public}, ensure_ascii=False), "application/json"
     if path == "/robots.txt":
@@ -1426,6 +1441,11 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
             "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview, data["products"])) if section == "products" else "",
         }
         try:
+            if theme.banners:
+                preview_key = dict(parse_qsl(query)).get("banner") if preview and section == "home" else None
+                context["banner"] = banner_context(theme.banners, shop, path,
+                                                   shop_day() if shop_day else date.today(), preview_key)
+                context["shop"].pop("banners", None)
             if section == "home":
                 hero = context["shop"]["photo_url"] or next(
                     (p["photo_url"] for p in context["featured_products"] if p["photo_url"]), "")
