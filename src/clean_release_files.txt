@@ -1,4 +1,11 @@
 README.md
+AGENTS.md
+agent.md
+docs/operations.md
+docs/backup-restore.md
+docs/maintenance.md
+docs/issues-and-resolutions.md
+docs/web-orders.md
 app/account_documents.py
 app/address_shortcuts.py
 app/address_suggestions.py
@@ -302,6 +309,7 @@ install.py
 install.sh
 migration-tools/README.md
 migration-tools/floranext/AGENTS.md
+migration-tools/floranext/batch-procedure.md
 migration-tools/floranext/README.md
 migration-tools/floranext/migrate.py
 migration-tools/floranext/proposal_components_export.py
