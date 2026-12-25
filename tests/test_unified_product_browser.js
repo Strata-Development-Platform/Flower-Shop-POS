@@ -308,3 +308,65 @@ test('website review opens the right editor, rejects stale checks and keeps advi
   await page.waitForFunction(() => window.publishes === 1);
   assert.deepEqual(errors, []);
 });
+
+test('only participating themes offer banner uploads, saved previews and restore', async () => {
+  const browser = await chromium.launch({headless:true, executablePath:process.env.POS_TEST_CHROMIUM, args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:840}});
+    page.setDefaultTimeout(5000);
+    await page.setContent('<main id="editor"></main>');
+    await page.addStyleTag({path:path.resolve('app/static/app.css')});
+    await page.addScriptTag({path:path.resolve('app/static/storefront-editor.js')});
+    await page.evaluate(async () => {
+      window.esc = v => String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+      window.state = {revision:0,draft:{shop:{},products:[],collections:[],locations:[],pages:[],areas:[]},catalog:[]};
+      window.jget = async () => structuredClone(state);
+      window.jpost = async (url, body) => {
+        if (url !== '/api/admin/storefront') throw Error('Unexpected publish');
+        state.draft = structuredClone(body.draft);
+        state.revision++;
+        return structuredClone(state);
+      };
+      window.staffLocationHeaders = () => ({});
+      window.fetch = async (url, options) => {
+        if (url !== '/api/admin/storefront/photos' || options.method !== 'POST') throw Error('Unexpected URL');
+        return new Response(JSON.stringify({photo:'b'.repeat(32)+'.jpg'}));
+      };
+      await bindStorefrontSettings(document.querySelector('#editor'));
+    });
+    const tab = page.locator('[data-website-tab="banners"]');
+    assert.equal(await tab.isVisible(), false);
+    await page.evaluate(async () => {
+      state.banners = {day:'2027-01-01', zone:'America/New_York', active:'winter', slots:[
+        {label:'Winter', key:'winter', image:'cold.jpg', period:'Dec – Feb'},
+        {label:'Holiday', key:'holiday', image:'holiday.jpg', period:'Mar 08 – Mar 14', holiday:true}]};
+      window.editor = await bindStorefrontSettings(document.querySelector('#editor'));
+    });
+    await tab.click();
+    const picker = page.locator('[data-banner-picker]');
+    assert.equal(await picker.inputValue(),'winter');
+    await picker.selectOption('holiday');
+    assert.equal(await page.evaluate(() => editor.hasUnsaved()), false);
+    assert.equal(await page.locator('[data-banner-preview]').getAttribute('href'), '/api/admin/storefront/preview/?banner=holiday');
+    await page.locator('[data-web-photo="shop.banners.holiday"]').setInputFiles({
+      name:'roses.jpg',mimeType:'image/jpeg',buffer:Buffer.from('image')});
+    await page.getByLabel('Describe the photo').fill('Red & white roses');
+    await page.getByLabel('Keep this part in view').selectOption('top');
+    assert.equal(await page.locator('[data-banner-sample]').getAttribute('class'),'focus-top');
+    await page.getByLabel('Skip this holiday').check();
+    await page.locator('[data-website-save]').click();
+    await page.waitForFunction(() => state.revision === 1);
+    const {winter, holiday} = await page.evaluate(() => state.draft.shop.banners);
+    assert.equal(winter.photo,undefined);
+    assert.equal(holiday.photo,'b'.repeat(32)+'.jpg');
+    assert.equal(holiday.photo_alt,'Red & white roses');
+    assert.equal(holiday.skip,true);
+    assert.equal(holiday.focus,'top');
+    await page.getByText('Restore original photo').click();
+    assert.match(await page.locator('[data-banner-sample]').getAttribute('src'),/theme\/holiday.jpg$/);
+    assert.ok(await page.getByLabel('Skip this holiday').isChecked());
+    assert.ok(await page.evaluate(() => editor.hasUnsaved()));
+  } finally {
+    await browser.close();
+  }
+});

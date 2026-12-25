@@ -188,6 +188,16 @@ Styles are combined into /assets/theme.css; CSS can refer to declared assets via
 
 Missing or incompatible designs fall back to Garden; a rendering failure falls back per page. Review the draft preview, public catalog, product, checkout and mobile layout before assigning a design to a production shop. To roll back, restore the prior host configuration or theme directory and restart if necessary. Back up external theme files separately from POS content backups. No database or POS source changes are needed when installing a subsequent compatible design.
 
+### Optional seasonal banners
+
+On a participating theme, go to **Settings → Website → Seasonal banners**. Select a season or holiday, upload a JPEG, PNG or WebP, and describe the subject. Choose which part to keep visible on narrow screens. Save the draft, open its banner preview and publish after checking the crop. **Restore original photo** removes that slot’s override. Skipping a holiday preserves its photo. The standard homepage photo and the shop’s fulfillment calendar are separate.
+
+The hosted storefront chooses a banner on every page request using the first online selling location’s local date. The default seasons start March 1, June 1, September 1 and December 1. An active holiday takes precedence. The closest holiday wins an overlap, with manifest order breaking ties. No scheduled job or republishing is required. A static HTML export reflects only the date it was rendered.
+
+Themes can opt in with a `seasonal_banners` object in `theme.json`. Declare `spring`, `summer`, `autumn` and `winter` plus up to 36 holiday keys. Use stable lowercase keys beginning with a letter and containing only letters, digits and hyphens. Each entry supplies a `label`, an `image` from the manifest’s assets, an `alt` description and optional theme-specific `content`. A holiday also needs `on`, either an annual month and day such as `"01-01"` or a map of local dates such as `{"2027":"05-09","2028":"05-14"}`. Include every intended year for a moving holiday. A missing year skips that event. Use `before` and `after` for inclusive windows of up to 60 days on either side.
+
+The sandbox receives `banner.key`, `banner.label`, `banner.content`, `banner.custom`, `banner.photo_url`, `banner.photo_alt` and `banner.focus`. Render the resolved URL with an image tag and use the focus as a CSS class suffix (`center`, `top`, `bottom`, `left`, `right`). Only the authenticated draft homepage accepts a `?banner=key` preview. Overrides use the normal website draft, publication and photo backup process. Keep the original theme ZIP separately for recovery.
+
 ### Private designs for approved installations
 
 Keep each private package outside the source repository, release bundle and demo. Install it only on the intended shop's host. To restrict a package, replace the normal engine version with both of these manifest fields.

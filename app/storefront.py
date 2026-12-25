@@ -19,11 +19,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import storefront_schedule, storefront_marketing, storefront_themes
+    from . import storefront_banners, storefront_schedule, storefront_marketing, storefront_themes
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
-    import storefront_schedule, storefront_marketing, storefront_themes
+    import storefront_banners, storefront_schedule, storefront_marketing, storefront_themes
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -158,6 +158,25 @@ def photo(source, field="photo"):
     return name
 
 
+def banner_overrides(source):
+    slots = source.get("banners", {})
+    if not isinstance(slots, dict) or len(slots) > storefront_banners.MAX_SLOTS:
+        raise ValueError("Check the seasonal banner list.")
+    result = {}
+    for key, row in slots.items():
+        if not storefront_banners.valid_key(key) or not isinstance(row, dict):
+            raise ValueError("Check the seasonal banner.")
+        name = photo(row)
+        focus = row.get("focus", "center")
+        skip = row.get("skip", False)
+        if focus not in storefront_banners.FOCUS or type(skip) is not bool or (skip and key in storefront_banners.SEASONS):
+            raise ValueError("Check the seasonal banner options.")
+        if name or skip:
+            result[key] = {"photo": name, "photo_alt": clean_text(row, "photo_alt", 220) if name else "",
+                           "focus": focus if name else "center", "skip": skip}
+    return result
+
+
 def rows(source, key, limit):
     items = source.get(key, [])
     if not isinstance(items, list) or len(items) > limit or any(not isinstance(item, dict) for item in items):
@@ -240,6 +259,8 @@ def normalize(db, data, *, previous=None):
     shop["gallery"] = gallery_rows(source)
     shop["photo"] = photo(source)
     shop["logo"] = photo(source, "logo")
+    if banners := banner_overrides(source):
+        shop["banners"] = banners
     result = {"shop": shop, "checkout_addons_version": CHECKOUT_ADDONS_VERSION}
     for section, fields in ENTRY_FIELDS.items():
         result[section] = []
@@ -436,6 +457,7 @@ def photo_names(data):
                  if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
+    names.update(row["photo"] for row in data["shop"].get("banners", {}).values() if row.get("photo"))
     return names
 
 
@@ -758,6 +780,24 @@ def shop_origin(db):
         return ""
 
 
+def banner_clock(db, stores):
+    return storefront_schedule.clock(db, stores[0]["id"] if stores else None)
+
+
+def editor_design(db, draft):
+    key = design_key(db)
+    if key not in storefront_pages.DESIGNS:
+        try:
+            theme = storefront_themes.load(key)
+        except ValueError:
+            return {"design": "Garden (assigned theme unavailable)"}
+        if theme.banners:
+            clock = banner_clock(db, storefront_orders.locations(db))
+            return {"design": theme.label, "banners": storefront_banners.editor(theme.banners, draft["shop"], clock)}
+        return {"design": theme.label}
+    return {"design": design_label(db)}
+
+
 def model(db, pos):
     revision, draft, published, published_at = state(db, pos)
     hosting = hosting_available(db)
@@ -768,7 +808,7 @@ def model(db, pos):
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
             "published_origin": json.loads(published)["shop"]["website_url"] if published else "",
-            "address_target": origin or shop_origin(db), "verified_origin": origin, "design": design_label(db)}
+            "address_target": origin or shop_origin(db), "verified_origin": origin, **editor_design(db, draft)}
 
 
 class OutdatedDraft(ValueError):
@@ -1076,12 +1116,15 @@ def file_response(pos, route, *, draft=False, query="", host="", width="", demo_
                 # Live holds, stock updates and changed domains can invalidate a publish date.
                 data["_modified"] = {path: history[path][1] for path, digest in page_fingerprints(data)
                                      if path in history and history[path][0] == digest}
+            stores = []
             if route not in ("/sitemap.xml","/robots.txt","/storefront.json") and not route.startswith("/assets/"):
-                storefront_schedule.decorate(db, data, storefront_orders.locations(db))
+                stores = storefront_orders.locations(db)
+                storefront_schedule.decorate(db, data, stores)
             design, demo_bar = design_key(db), ""
             if getattr(pos, "LIVE_DEMO", False) and not draft:
                 design, demo_bar = pos.demo.theme_bar(demo_themes(), demo_theme, design, query, pos.demo.generation(db))
-            rendered = storefront_pages.render(data, route, preview=draft, design=design, query=query, demo_bar=demo_bar)
+            rendered = storefront_pages.render(data, route, preview=draft, design=design, query=query, demo_bar=demo_bar,
+                                                shop_day=lambda: banner_clock(db, stores).date())
             if rendered:
                 content, mime = rendered
                 if mime == "text/html":
