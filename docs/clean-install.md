@@ -1,5 +1,7 @@
 # Install Flower Shop POS
 
+For the complete procedure, use the [operations guide](operations.md), [backup and restore guide](backup-restore.md) and [maintenance index](maintenance.md). Record findings in the [issue log](issues-and-resolutions.md).
+
 ## Requirements
 
 Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileged service account. The installer keeps application files and persistent data in separate directories. Use a private server volume with regular backups. Use HTTPS for operational deployments, and always use HTTPS for the mobile Delivery Log, terminal pairing, and public demo.
@@ -67,7 +69,9 @@ Install in `clean` mode and complete first sign-in. In Garden Gate, choose **Flo
 
 Sign back in with the receiving administrator's password. Review order counts, closeout totals, house-account balances, and original documents before going live. New staff identities start inactive. Set up staff access, integration credentials, and terminal pairing on the receiving installation. Store the migration ZIP in a protected location.
 
-To upgrade, rehearse the new code against a disposable backup first. Verify staff sign-in, order entry, payments, closeout, and printing. Pause live writers, take a fresh backup, and point the tested release at the persistent data. The application applies additive schema updates on first use. Saved FSN tokens, account names, selected environment, enabled state and alert preferences are kept in the shop database, with separate tokens for Development and Production. The source launcher respects an explicitly configured POS_DB path rather than replacing it with the new installation path; use an absolute path to the persistent shop database. Saving a verified token also saves its environment even if the settings row did not previously exist. Older databases with one saved token and a missing environment setting recover that token’s environment on startup. Existing token files are imported when this upgrade first starts, so make them available for that first start. For recovery, rehearse the previous release against the pre-upgrade copy. Reconcile any payments or orders recorded since the backup before switching live traffic.
+### Upgrade an existing installation
+
+Follow the [upgrade and cutover procedure](operations.md#upgrade-and-cutover). The POS applies additive schema updates on first use. Saved FSN tokens, account names, selected environment, enabled state and alert preferences live in the database, with separate tokens for Development and Production. The launcher respects an explicitly configured absolute `POS_DB` path. Saving a verified token also saves its environment. Older databases with a missing environment setting can recover it at startup. Make any legacy token files available for the first migration. Verify the active environment before enabling integrations.
 
 The installer refuses to overwrite an existing directory. Keep each independent shop in its own installation.
 
