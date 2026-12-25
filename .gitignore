@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 *.sqlite
 *.sqlite-*
+*.storefront-themes/
 *.sqlite3
 *.db
 *.bak

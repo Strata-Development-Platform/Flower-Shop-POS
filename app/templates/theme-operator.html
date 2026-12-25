@@ -61,6 +61,9 @@
     <a href="{{ target }}">Reload this shop</a>
     {% else %}
     {% set hosting, design, themes = dashboard.hosting, dashboard.design, dashboard.themes %}
+    {% if local and (dashboard.recovery_warning or design not in themes) %}
+    <p class="notice" role="alert">Private theme check failed. Keep the previous installation and its key. Verify the approved address and restore the private theme folder before completing the update.</p>
+    {% endif %}
     <div class="columns">
       {% if not local %}
       <form class="panel" method="post" enctype="multipart/form-data" action="{{ target }}/themes">

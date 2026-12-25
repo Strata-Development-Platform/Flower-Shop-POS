@@ -1,4 +1,5 @@
 """Install an explicitly approved new design using the POS package validator."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
@@ -51,26 +52,38 @@ def install_local(payload, *, address, fingerprint, browser_origin, current):
     if not host or host != themes._origin_host(browser_origin) or (pinned and pinned != "https://" + host):
         raise ValueError("Open this page on the approved storefront address and check the address entered.")
     origin = "https://" + host
-    approval = LocalApproval(root, origin, frozenset([fingerprint]))
-    key, _ = inspect_package(payload, origin, approval.approved)
+    approved = frozenset([fingerprint])
+    key, _ = inspect_package(payload, origin, approved)
+    with local_destination(root, origin, key) as destination:
+        return install_zip(LocalApproval(destination, origin, approved), payload, current=current)
+
+
+@contextmanager
+def local_destination(root, origin, key):
+    """Publish the first package and its site pin together for uploads and recovery."""
+    actual, pinned = local_target()
+    if actual != root:
+        raise ValueError("The installation folder changed. Reopen management.")
+    if pinned and pinned != origin:
+        raise ValueError("The private themes belong to a different storefront.")
     external = os.environ.get("POS_STOREFRONT_THEME_DIR")
     if external and ((Path(external) / key).exists() or (Path(external) / key).is_symlink()):
         raise ValueError("This design ID is already managed by the host.")
     if root.exists():
         if themes.local_origin(root) != origin:
             raise ValueError("Check the existing private theme directory and its storefront address.")
-        return install_zip(approval, payload, current=current)
+        yield root
+        return
 
     # Stage the first design and the operator's immutable site binding together.
     # The rename cannot replace another successful initial install (a nonempty directory).
     with tempfile.TemporaryDirectory(prefix=".theme-install-", dir=root.parent) as temp:
         staging = Path(temp)
-        result = install_zip(LocalApproval(staging, origin, approval.approved), payload, current=current)
+        yield staging
         (staging / "installation.txt").write_text(origin, encoding="ascii")
         if themes.local_root() != root or root.exists():
             raise ValueError("The installation folder changed. Reopen management.")
         staging.rename(root)
-    return result
 
 
 def check_archive(archive, origin):
@@ -150,18 +163,22 @@ def install_zip(account, payload, *, current=None):
         source = Path(temp) / key
         if source.name == current:
             raise ValueError("This design ID is already assigned. Choose a new design ID.")
-        if (account.directory / source.name).exists():
-            raise ValueError("This design is already installed. You can select it below.")
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "src.manage_storefront_theme", "--root", str(account.directory),
-                 "install", "--new-only", str(source)],
-                cwd=RELEASE, env={"POS_STOREFRONT_ORIGIN": account.origin,
-                                  "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=60, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("Validation timed out. Check the design list before retrying.") from exc
-        if result.returncode:
-            raise ValueError("Installation failed. Check the package with the POS theme validator.")
+        install_directory(account.directory, account.origin, source)
         return source.name, digest
+
+
+def install_directory(directory, origin, source):
+    if (directory / source.name).exists() or (directory / source.name).is_symlink():
+        raise ValueError("This design is already installed. You can select it below.")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "src.manage_storefront_theme", "--root", str(directory),
+             "install", "--new-only", str(source)],
+            cwd=RELEASE, env={"POS_STOREFRONT_ORIGIN": origin,
+                              "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=60, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Validation timed out. Check the design list before retrying.") from exc
+    if result.returncode:
+        raise ValueError("Installation failed. Check the package with the POS theme validator.")

@@ -17,10 +17,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 if __package__:
-    from . import staff, storefront, storefront_themes, theme_operator, theme_upload
+    from . import staff, storefront, storefront_themes, theme_operator, theme_recovery, theme_upload
     from .request_payloads import bounded_body, bounded_multipart
 else:
-    import staff, storefront, storefront_themes, theme_operator, theme_upload
+    import staff, storefront, storefront_themes, theme_operator, theme_recovery, theme_upload
     from request_payloads import bounded_body, bounded_multipart
 
 OPERATOR_DIGEST = "d5c9f502376c1396240b64117c5b5381cde2a4e93b3b651cfe4543c86d0482ee"
@@ -80,7 +80,7 @@ def manage(pos, action, hosting, design, *, actor=None):
         return storefront.hosting_available(db), storefront.design_key(db), themes
 
 
-def local_page(origin, message="", *, state=None, status=200):
+def local_page(origin, message="", *, state=None, status=200, recovery_warning=False):
     dashboard = None
     if state is not None:
         hosting, design, themes = state
@@ -91,7 +91,8 @@ def local_page(origin, message="", *, state=None, status=200):
                 warning = "Open management at the approved storefront address to install a theme."
         except (ValueError, OSError):
             pinned, warning = None, "Check the POS data folder and storefront origin to enable private uploads."
-        dashboard = dict(hosting=hosting, design=design, themes=themes, pinned=pinned, warning=warning)
+        dashboard = dict(hosting=hosting, design=design, themes=themes, pinned=pinned, warning=warning,
+                         recovery_warning=recovery_warning)
     return HTMLResponse(LOCAL_PAGE.render(local=True, root=ROOT, target=ROOT, origin=origin, shop=origin,
         username=theme_operator.USERNAME, message=message, signed_in=dashboard is not None, dashboard=dashboard),
         status_code=status, headers=PRIVATE_HEADERS)
@@ -135,11 +136,20 @@ def install_package(pos, account, payload, *, local=None):
     with closing(pos.get_db()) as db:
         current = storefront.design_key(db)
     if local is not None:
+        theme_recovery.cipher(pos.SECRET)  # Fail before installing if this host cannot protect uploads.
         key, digest = theme_upload.install_local(payload, current=current, **local)
     else:
         key, digest = theme_upload.install_zip(account, payload, current=current)
-    with closing(pos.get_rw()) as db, db:
-        pos.audit(db, "storefront", key, "theme_zip_sha256", None, digest, actor=theme_operator.USERNAME)
+    try:
+        with closing(pos.get_rw()) as db, db:
+            if local is not None:
+                theme_recovery.protect(db, pos.SECRET, storefront_themes.local_root(), key)
+            pos.audit(db, "storefront", key, "theme_zip_sha256", None, digest, actor=theme_operator.USERNAME)
+    except theme_recovery.ERRORS as exc:
+        if local is None:
+            raise
+        pos.THEME_RECOVERY_WARNING = True
+        raise ValueError("Theme files installed. Check recovery storage before updating the POS.") from exc
     return key
 
 
@@ -210,7 +220,8 @@ def install(pos):
 
     async def dashboard(request, message="", status=200):
         state = await run_in_threadpool(manage, pos, "view", None, None)
-        return local_page(str(request.base_url).rstrip("/"), message, state=state, status=status)
+        return local_page(str(request.base_url).rstrip("/"), message, state=state, status=status,
+                          recovery_warning=getattr(pos, "THEME_RECOVERY_WARNING", False))
 
     @pos.app.get(ROOT, include_in_schema=False)
     async def website_operator_page(request: Request):
@@ -257,7 +268,8 @@ def install(pos):
                                             actor=theme_operator.USERNAME)
         except ValueError as exc:
             return await dashboard(request, str(exc), 400)
-        return local_page(origin, "Hosting settings saved.", state=state)
+        return local_page(origin, "Hosting settings saved.", state=state,
+                          recovery_warning=getattr(pos, "THEME_RECOVERY_WARNING", False))
 
     @pos.app.post(ROOT + "/install", include_in_schema=False)
     async def website_operator_install(request: Request):
