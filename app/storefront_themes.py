@@ -59,7 +59,7 @@ def _check_access(manifest):
 
 
 def local_root():
-    """Private uploads live beside the installed POS database, outside updates and content backups."""
+    """Only the local operator's pinned directory is eligible for uploads or recovery."""
     db = os.environ.get("POS_DB")
     if (not db or "POS_THEME_OPERATOR_FILE" in os.environ or os.getenv("POS_DEMO") in ("1", "live")
             or "STRATA_THEME_CONSOLE_FILE" in os.environ):

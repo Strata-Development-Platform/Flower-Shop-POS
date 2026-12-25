@@ -73,6 +73,24 @@ The installer refuses to overwrite an existing directory. Keep each independent 
 
 After the upgrade, open **Administration → Settings** and compare **Running build** with the intended Git commit. GitHub Actions packages carry the commit automatically. For a direct checkout or container build without packaged metadata, set `POS_BUILD_REVISION` to the full commit SHA when starting the service for that release.
 
+### Private theme cutover check
+
+For a new versioned directory, finish the gated SQLite backup and restore it to the staged installation. Carry over the **same shop's** session key (`data/session.key`) before starting the new process. Keep the old release and data for rollback. Use the same HTTPS origin and service account throughout.
+
+**First upgrade from a build without recovery** — also copy the entire `data/pos.sqlite.storefront-themes/` directory from the same installation, preserving `installation.txt`, ownership and mode 0700. For a custom database path, append `.storefront-themes` to its filename. The check below and normal startup both protect all installed local designs. If the directory is already missing, retrieve it from the previous installation or a protected backup first.
+
+**Later upgrades** — the full SQLite backup and matching session key suffice for local theme recovery. Keep carrying over the shop's other data files as usual. The selectable ZIP exports under Settings omit private themes. Centrally enrolled and host-managed themes continue to require their own persistent directories and enrollment files.
+
+Run from the staged installation directory under the service account with its storefront environment. Replace `studio` with the expected private design ID. Use absolute file paths for custom installations.
+
+```sh
+cd app
+POS_DB="$PWD/../data/pos.sqlite" POS_SECRET="$PWD/../data/session.key" \
+  ../.venv/bin/python -m app.theme_recovery --expect studio
+```
+
+With `--expect`, the check confirms the assignment and renders sample pages with that design. Stop the cutover on a nonzero exit, a different assignment or a missing design. Check the reported count, then start the service behind the maintenance gate. Confirm the expected design on the operator page and verify the homepage, a theme image and a product page before reopening traffic. Keep each installation's key and private files separate from every other shop.
+
 ### Prevent repeat deployment warnings
 
 1. Before touching the running shop, run `python3 -m unittest discover -s tests -p test_package_clean.py` in the source checkout with the test dependencies installed. This starts the extracted application against a disposable database. Fix missing files in `src/clean_release_files.txt` in the repository and rebuild. Keep private records and credentials out of the manifest.

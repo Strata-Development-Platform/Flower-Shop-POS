@@ -71,7 +71,15 @@ An authorized operator can use **Install a private theme** before step 3. Open t
 
 The POS checks the operator's address, the browser origin, any configured origin, the restricted manifest and the exact ZIP fingerprint. Packages must use `design-id/theme.json`, the `1-restricted` contract and a new design ID. Limits are 16 MiB compressed and 32 MiB expanded. The POS validates the design before making it available. Keep the original approved files private.
 
-The standard installer provides a persistent `POS_DB` outside the application. The first successful install creates a private directory named after that database with the suffix `.storefront-themes`. Keep it with this installation, outside the web root and separate from POS backups. Its fixed storefront address is independent of request headers, aliases, editable website settings and restored databases. A conflicting service origin blocks access. Existing bundled designs or the configured `POS_STOREFRONT_THEME_DIR` remain available alongside uploads. Release updates leave the data directory in place.
+The first successful install creates a private directory next to `POS_DB`, normally `data/pos.sqlite.storefront-themes/`. Its `installation.txt` pins the operator-approved HTTPS address. Keep this directory private (mode 0700), outside the release and web root. Bundled themes and a host-managed `POS_STOREFRONT_THEME_DIR` remain available alongside local uploads.
+
+#### Keep private themes during upgrades
+
+Each local upload saves an encrypted recovery copy of the installed files and approved address in the shop database. Startup also protects older installations and restores missing design directories before serving requests. Each recovered package goes through the normal restricted manifest and page validation checks. The assignment, hosting, activation and published content stay unchanged. Existing files are never overwritten.
+
+Use a unique, persistent `POS_SECRET` file for each installation. A full SQLite backup includes the encrypted copies. The service needs the matching key to open them. Request headers, aliases, editable shop settings and a database alone cannot grant access. A conflicting service origin or existing pin blocks recovery. The selectable backup ZIPs in POS settings exclude the recovery table. Keep the approved original ZIPs and a separate protected backup of the key and theme folder.
+
+Follow the [private theme cutover check](clean-install.md#private-theme-cutover-check) before moving an installation. If the operator page warns of a failed check, keep the old installation available. Verify the key, directory ownership, permissions and origin before retrying. The POS stays available for staff during a theme failure. A missing design can still display the default storefront. Removing a local design directory alone triggers recovery on restart.
 
 Hosts that explicitly set `POS_THEME_OPERATOR_FILE` keep their central-console workflow. They never accept local operator credentials or uploads, including when enrollment is invalid. To migrate a local installation to that workflow, provision any assigned private design in the enrolled theme directory first.
 

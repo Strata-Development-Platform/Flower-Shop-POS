@@ -9,6 +9,8 @@ from pathlib import Path
 import secrets
 import sqlite3
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 import test_locations
-from app import storefront, theme_console as hub, theme_operator as op, theme_upload
+from app import storefront, theme_console as hub, theme_operator as op, theme_recovery, theme_upload
 from src.configure_theme_operator import configure_console, configure_shop
 
 ORIGIN = "https://pos.example.test"
@@ -350,6 +352,120 @@ class HiddenPageTest(unittest.TestCase):
         return self.client.post(self.upload_url, headers=self.headers,
                                 data={"address": address, "fingerprint": fingerprint or digest(archive)},
                                 files={"package": ("approved.zip", archive, "application/zip")})
+
+    def test_database_upgrade_recovers_active_and_inactive_designs_before_first_request(self):
+        self.login()
+        self.assertEqual(self.upload().status_code, 200)
+        self.assertEqual(self.upload(package(key="spare")).status_code, 200)
+        self.assertEqual(self.client.post(ROOT, data=self.selection, headers=self.headers).status_code, 200)
+        source, _ = theme_upload.local_target()
+        target = source.parent / "next release.sqlite"
+        with closing(self.pos.get_rw()) as db, closing(sqlite3.connect(target)) as staged:
+            storefront.set_activation(db, True)
+            db.commit()
+            rows = dict(db.execute("SELECT design, sealed FROM storefront_theme_recovery"))
+            self.assertEqual(set(rows), {"studio", "spare"})
+            self.assertNotIn(b"Private preview", rows["studio"])
+            self.assertNotIn(ORIGIN.encode(), rows["studio"])
+            db.backup(staged)
+        # Staff exports must remain portable and cannot enroll another shop.
+        categories = "records settings branding galleries catalog reference".split()
+        backup = self.client.get("/api/admin/backup/download", params={"category": categories})
+        self.assertEqual(backup.status_code, 200)
+        with ZipFile(BytesIO(backup.content)) as archive:
+            self.assertNotIn(b"storefront_theme_recovery", archive.read("manifest.json"))
+            self.assertFalse(any("storefront-themes" in n or "theme_recovery" in n for n in archive.namelist()))
+        with patch.object(self.pos, "DB", str(target)), patch.dict(os.environ, {"POS_DB": str(target)}):
+            destination, pin = theme_upload.local_target()
+            self.assertIsNone(pin)
+            with TestClient(self.pos.app, base_url=ORIGIN):
+                self.assertFalse(self.pos.THEME_RECOVERY_WARNING)
+                self.assertIn("Private preview", self.client.get("/api/admin/storefront/preview/").text)
+                self.assertEqual(theme_upload.local_target()[1], ORIGIN)
+                self.assertIn("spare", dict(self.operator.available_themes()))
+                self.assertFalse(destination.stat().st_mode & 0o077)
+                for f in source.rglob("*"):
+                    if f.is_file():
+                        self.assertEqual(f.read_bytes(), (destination / f.relative_to(source)).read_bytes())
+            with closing(self.pos.get_rw()) as db, patch.object(theme_upload, "install_directory") as install:
+                self.assertEqual(theme_recovery.synchronize(db, self.pos.SECRET), 2)
+                install.assert_not_called()
+                self.assertEqual(storefront.design_key(db), "studio")
+                self.assertTrue(storefront.live_enabled(db))
+                self.assertEqual(dict(db.execute("SELECT design, sealed FROM storefront_theme_recovery")), rows)
+
+    def test_first_upgrade_protects_existing_installs_and_checks_assignment(self):
+        root, _ = theme_upload.local_target()
+        # Simulate a release predating recovery storage.
+        theme_upload.install_local(self.zip, address=ORIGIN, fingerprint=digest(self.zip),
+                                   browser_origin=ORIGIN, current="garden")
+        self.operator.manage(self.pos, "save", "1", "studio")
+        (root / "studio" / "notes.txt").write_text("never ship")
+        secret = root.parent / "persistent.key"
+        secret.write_bytes(self.pos.SECRET)
+        command = [sys.executable, "-m", "app.theme_recovery", "--expect"]
+        env = dict(os.environ, POS_SECRET=str(secret))
+        check = subprocess.run([*command, "studio"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn("protected: 1", check.stdout)
+        self.assertNotEqual(subprocess.run([*command, "other"], env=env, capture_output=True, timeout=30).returncode, 0)
+        (root / "studio").rename(root.parent / "old-studio")
+        with closing(self.pos.get_rw()) as db:
+            self.assertEqual(theme_recovery.synchronize(db, self.pos.SECRET), 1)
+            self.assertFalse((root / "studio" / "notes.txt").exists())
+            self.assertTrue((root / "studio" / "theme.json").is_file())
+
+    def test_recovery_requires_the_service_key_and_an_eligible_matching_installation(self):
+        self.login()
+        self.assertEqual(self.upload().status_code, 200)
+        self.operator.manage(self.pos, "save", "1", "studio")
+        root, _ = theme_upload.local_target()
+        root.rename(root.parent / "old")
+        with closing(self.pos.get_rw()) as db:
+            for change in ({"POS_DEMO": "live"}, {"POS_DEMO": "1"}, {"POS_THEME_OPERATOR_FILE": "invalid"},
+                           {"STRATA_THEME_CONSOLE_FILE": "invalid"}):
+                with self.subTest(change=change), patch.dict(os.environ, change):
+                    self.assertEqual(theme_recovery.synchronize(db, self.pos.SECRET), 0)
+                    self.assertFalse(root.exists())
+            for change, key in (({}, secrets.token_bytes(32)), ({"POS_STOREFRONT_ORIGIN": OTHER}, self.pos.SECRET),
+                                ({"POS_STOREFRONT_ORIGIN": ""}, self.pos.SECRET)):
+                with self.subTest(change=change), patch.dict(os.environ, change):
+                    with self.assertRaises(ValueError):
+                        theme_recovery.synchronize(db, key)
+                    self.assertFalse(root.exists())
+            root.symlink_to(root.parent / "old", target_is_directory=True)
+            with self.assertRaises(ValueError):
+                theme_recovery.synchronize(db, self.pos.SECRET)
+            root.unlink()
+            root.mkdir(mode=0o700)
+            (root / "installation.txt").write_text(OTHER)
+            with self.assertRaises(ValueError):
+                theme_recovery.synchronize(db, self.pos.SECRET)
+            self.assertEqual((root / "installation.txt").read_text(), OTHER)
+            self.assertFalse((root / "studio").exists())
+
+    def test_corrupt_recovery_keeps_assignment_and_warns_only_the_operator(self):
+        self.login()
+        self.assertEqual(self.upload().status_code, 200)
+        self.operator.manage(self.pos, "save", "1", "studio")
+        root, _ = theme_upload.local_target()
+        with closing(self.pos.get_rw()) as db, db:
+            db.execute("UPDATE storefront_theme_recovery SET sealed=randomblob(80)")
+        original = root / "studio" / "theme.json"
+        data = original.read_bytes()
+        with closing(self.pos.get_rw()) as db, self.assertRaises(ValueError):
+            theme_recovery.synchronize(db, self.pos.SECRET)
+        self.assertEqual(original.read_bytes(), data)
+        root.rename(root.parent / "old")
+        with patch.object(self.pos, "THEME_RECOVERY_WARNING", False, create=True):
+            with self.assertLogs(theme_recovery.LOG, "ERROR"):
+                theme_recovery.startup(self.pos)
+            self.assertFalse(root.exists())
+            self.assertIn("Private theme check failed", self.client.get(ROOT).text)
+            self.assertNotIn("Private theme check failed", self.client.get("/api/admin/storefront/preview/").text)
+            with closing(self.pos.get_db()) as db:
+                self.assertEqual(storefront.design_key(db), "studio")
+                self.assertTrue(storefront.hosting_available(db))
 
     def test_install_and_assign_with_all_bundled_choices_but_no_publication(self):
         page = self.client.get(ROOT)
