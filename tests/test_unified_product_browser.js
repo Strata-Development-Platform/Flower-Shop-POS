@@ -364,6 +364,7 @@ test('only participating themes offer banner uploads, saved previews and restore
     assert.equal(holiday.focus,'top');
     await page.getByText('Restore original photo').click();
     assert.match(await page.locator('[data-banner-sample]').getAttribute('src'),/theme\/holiday.jpg$/);
+    assert.equal(await page.locator('[data-banner-sample]').evaluate(el => getComputedStyle(el).objectFit),'contain');
     assert.ok(await page.getByLabel('Skip this holiday').isChecked());
     assert.ok(await page.evaluate(() => editor.hasUnsaved()));
   } finally {

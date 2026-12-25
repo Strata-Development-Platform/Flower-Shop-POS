@@ -868,6 +868,7 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .website-banner input, .website-banner select { min-width: 0; max-width: 100%; }
 .website-banner button { margin-bottom: 1rem; }
 .website-banner [data-banner-sample] { display: block; width: 100%; aspect-ratio: 1.7; object-fit: cover; border-radius: .45rem; }
+.website-banner [data-banner-sample].original { object-fit: contain; background: var(--soft); }
 .website-banner .focus-left { object-position: left; }
 .website-banner .focus-right { object-position: right; }
 .website-banner .focus-top { object-position: top; }

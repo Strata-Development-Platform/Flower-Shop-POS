@@ -542,6 +542,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
 
   function showBanners() {
     const {slots, active, day, zone} = model.banners;
+    const scheduledDay = new Date(day + "T12:00:00").toLocaleDateString("en-US", {dateStyle:"long"});
     const scheduled = slots.find(slot => slot.key === active);
     const slot = slots.find(item => item.key === bannerKey) || scheduled;
     bannerKey = slot.key;
@@ -555,9 +556,10 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         `<option value="${esc(item.key)}"${item === slot ? " selected" : ""}>${esc(item.label)}${overrides[item.key]?.skip ? " (skipped)" : ""}</option>`).join("");
     }
     return `<h4>Seasonal banners</h4>
-      <p>Scheduled in the saved draft for ${esc(day)} (${esc(zone)}) · <strong>${esc(scheduled.label)}</strong></p>
+      <p><strong>${esc(scheduled.label)}</strong> is scheduled in the saved draft for ${esc(scheduledDay)}.</p>
       <p class="sub">The homepage changes automatically at local midnight. Holidays take precedence over seasons.
-        When dates overlap, the nearest holiday wins. Store hours and checkout dates are separate.</p>
+        When dates overlap, the nearest holiday wins. Store hours and checkout dates are separate.
+        The shop uses ${esc(zone)} for scheduling.</p>
       <div class="website-banner">
         <div>
           <label>Choose a season or holiday
@@ -567,8 +569,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
             </select>
           </label>
           <p><strong>${esc(slot.label)}</strong> · ${esc(slot.period)}</p>
-          <img data-banner-sample class="focus-${esc(row.focus || "center")}" src="${esc(photo)}" alt="${esc(slot.label)} banner">
-          <p class="sub">${row.photo ? "Your uploaded photo" : "Original theme photo"} · Approximate crop</p>
+          <img data-banner-sample class="${row.photo ? "focus-" + esc(row.focus || "center") : "original"}" src="${esc(photo)}" alt="${esc(slot.label)} banner">
+          <p class="sub">${row.photo ? "Your uploaded photo · Approximate crop" : "Original theme photo · Full image"}</p>
         </div>
         <div>
           <label>Replace ${esc(slot.label)} photo
