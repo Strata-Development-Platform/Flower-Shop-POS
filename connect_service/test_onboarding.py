@@ -184,8 +184,49 @@ class ConnectTest(unittest.TestCase):
             with self.assertRaises(VerificationError):create_app()
 
     def test_real_pos_routes_through_service_and_sdk(self):
+        self.exercise_pos(automatic=False)
+
+    def test_standard_install_and_upgrade_keep_the_same_merchant(self):
+        self.exercise_pos(automatic=True)
+
+    def test_shared_host_configuration_and_supervisor_overrides(self):
+        from app import stripe_onboarding as client
+        defaults = self.root/'connect.json'
+        self.enterContext(patch.object(client,'HOST_DEFAULTS',defaults))
+        self.enterContext(patch.dict(os.environ,{'POS_STOREFRONT_ORIGIN':SHOP+'/'},clear=True))
+        secret = secrets.token_bytes(32)
+        def read():
+            return client.managed_configuration(SHOP,secret)
+        self.assertIsNone(read())
+        defaults.write_text(json.dumps(dict(service=SERVICE, mode='test')))
+        defaults.chmod(0o666)
+        with self.assertRaises(ValueError):
+            read()
+        defaults.chmod(0o644)
+        def owned_by_root(info):
+            values = list(info)
+            values[4] = 0
+            return os.stat_result(values)
+        file_stat, dir_stat = owned_by_root(defaults.stat()), owned_by_root(self.root.stat())
+        with patch.object(os,'fstat',return_value=file_stat), patch.object(Path,'stat',return_value=dir_stat):
+            settings = read()
+        self.assertEqual(settings['service'], SERVICE)
+        self.assertEqual(settings['origin'], SHOP)
+        os.environ['POS_STRIPE_CONNECT_SERVICE'] = SERVICE
+        self.assertEqual(read(),settings)
+        os.environ['POS_STRIPE_CONNECT_MODE'] = 'live'
+        self.assertNotEqual(read()['token'],settings['token'])
+        os.environ['POS_STRIPE_CONNECT_ORIGIN'] = 'https://different.test'
+        with self.assertRaises(ValueError):
+            read()
+        os.environ['POS_STRIPE_CONNECT_SERVICE'] = ''
+        self.assertIsNone(read())
+
+    def exercise_pos(self, automatic):
         from app import main, staff, stripe_onboarding
         from src.init_clean import initialize
+        self.enterContext(patch.dict(os.environ, POS_STRIPE_CONNECT_SERVICE=SERVICE,
+                                      POS_STOREFRONT_ORIGIN=SHOP, POS_STRIPE_CONNECT_MODE='test'))
         path = initialize(self.root/'shop.sqlite')
         with patch.multiple(main, DB=str(path), SECRET_FILE=self.root/'session',
                             INITIAL_PASSWORD_FILE=self.root/'initial', DEMO_MODE=False, LIVE_DEMO=False):
@@ -197,10 +238,39 @@ class ConnectTest(unittest.TestCase):
                 session = staff.new_session(db,owner,120)
                 second = staff.new_session(db,owner,120)
             file = self.root/'stripe-onboarding'
-            file.write_text(json.dumps(dict(service=SERVICE,shop='one',origin=SHOP,mode='test',token=self.token)))
-            file.chmod(0o600)
             pos = TestClient(main.app,base_url=SHOP,follow_redirects=False)
             self.addCleanup(pos.close)
+            identity = stripe_onboarding.IDENTITY_PATH
+            if automatic:
+                config = dict(self.config, shops={}, managed_origins=[SHOP])
+                def restart():
+                    self.service = TestClient(application(config,self.root/'auto.sqlite',self.provider),
+                                              base_url=SERVICE,follow_redirects=False)
+                    self.addCleanup(self.service.close)
+                restart()
+                self.token = stripe_onboarding.managed_configuration(SHOP, main.SECRET)['token']
+                proof = pos.get(identity)
+                self.assertEqual(proof.json(), {'token_sha256':digest(self.token)})
+                self.assertEqual(proof.headers['cache-control'], 'no-store')
+                self.assertEqual(pos.get('https://other.test'+identity).status_code,404)
+                with patch.object(main,'DEMO_MODE',True):
+                    self.assertNotEqual(pos.get(identity).status_code,200)
+                with closing(main.get_rw()) as db, db:
+                    db.execute("INSERT INTO meta(k,v) VALUES ('sample','1')")
+                self.assertEqual(pos.get(identity).status_code,404)
+                with closing(main.get_rw()) as db, db:
+                    db.execute("DELETE FROM meta WHERE k='sample'")
+                for standalone in (main.stripe_test_path(), main.stripe_test_readers_path()):
+                    standalone.touch()
+                    self.assertEqual(pos.get(identity).status_code,404)
+                    standalone.unlink()
+                transport = self.enterContext(patch('connect_service.service.HTTPSConnection'))
+                response = transport.return_value.getresponse.return_value
+                response.status, response.read.return_value = 200, proof.content
+            else:
+                file.write_text(json.dumps(dict(service=SERVICE,shop='one',origin=SHOP,mode='test',token=self.token)))
+                file.chmod(0o600)
+                self.assertEqual(pos.get(identity).status_code,404)
             pos.headers['origin']=SHOP
             self.assertNotEqual(pos.post(API,json={'action':'authorize'}).status_code,200)
             pos.cookies.set(main.COOKIE,session)
@@ -234,11 +304,46 @@ class ConnectTest(unittest.TestCase):
                 result=pos.post(API,json=data)
                 self.assertEqual(result.json()['account'],ACCOUNT)
                 self.assertNotIn('transient',result.text)
+                if automatic:
+                    restart()
+                    self.assertFalse(file.exists())
+                    with patch.object(main,'SECRET',secrets.token_bytes(32)):
+                        self.assertEqual(pos.post(API,json={'action':'status'}).status_code,409)
+                    transport.assert_called_once_with('florist.example.test', timeout=5)
+                    transport.return_value.request.assert_called_once_with('GET', identity)
                 self.assertEqual(pos.post(API,json={'action':'status'}).json()['stage'],'connected')
                 self.assertEqual(pos.post(API,json={'action':'create'}).status_code,409)
             with closing(main.get_rw()) as db:
                 for table in ('orders','payments','gateway_payment_attempts'):
                     self.assertEqual(db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
+
+    def test_proof_requires_approved_origin_correct_environment_and_private_token(self):
+        from app.stripe_onboarding import managed_shop
+        config = dict(self.config, shops={}, managed_origins=[SHOP])
+        path = self.root/'auto.sqlite'
+        with self.assertRaises(VerificationError):
+            application(dict(self.config,managed_origins=[SHOP]), path, self.provider)
+        for origin in ('http://shop.test','https://127.0.0.1','https://shop.test/path','https://shop.test@other.test'):
+            with self.assertRaises(ValueError):
+                application(dict(config,managed_origins=[origin]),path,self.provider)
+        token = secrets.token_hex(32)
+        with patch('connect_service.service.HTTPSConnection') as transport:
+            for code, raw in ((302,b''),(200,b'A'*257),(200,json.dumps({'token_sha256':digest(token)}).encode())):
+                response = transport.return_value.getresponse.return_value
+                response.status, response.read.return_value = code, raw
+                with TestClient(application(config,path,self.provider),base_url=SERVICE) as client:
+                    def try_status(shop=managed_shop(SHOP), **changes):
+                        return client.post('/v1/onboarding', headers={'X-Shop':shop,'Authorization':'Bearer '+digest(token)},
+                            json={'action':'status','origin':SHOP,'mode':'test','proof':'a'*64,'receipt':None,**changes})
+                    transport.reset_mock()
+                    self.assertEqual(try_status(mode='live').status_code,409)
+                    self.assertEqual(try_status(origin='https://other.test').status_code,409)
+                    self.assertEqual(try_status(shop='unknown').status_code,409)
+                    transport.assert_not_called()
+                    self.assertEqual(try_status().status_code,409)
+                    transport.assert_called_once()
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM managed_bindings').fetchone()[0],0)
 
     def test_operator_registration_never_overwrites_or_copies_platform_keys(self):
         from .register import prepare

@@ -26,6 +26,16 @@ runs:
         unzip -q "$distribution" -d "$RUNNER_TEMP/unpacked"
         "$RUNNER_TEMP/unpacked/install.sh" "$RUNNER_TEMP/practice" --mode sample
         test -x "$RUNNER_TEMP/practice/run-pos"
+        test ! -e "$RUNNER_TEMP/practice/run-stripe-connect"
         test -x "$RUNNER_TEMP/practice/app/install.sh"
         test "$(cat "$RUNNER_TEMP/practice/app/app/build-revision.txt")" = "$GITHUB_SHA"
         cmp "$connector" "$RUNNER_TEMP/practice/app/app/downloads/Flower-Shop-POS-Print-Connector.zip"
+        shop="$RUNNER_TEMP/clean-shop"
+        "$RUNNER_TEMP/unpacked/install.sh" "$shop"
+        test -x "$shop/run-stripe-connect"
+        sh -n "$shop/run-stripe-connect"
+        test -f "$shop/app/connect_service/README.md"
+        test ! -e "$shop/data/stripe-onboarding"
+        cd "$shop/app"
+        "$shop/.venv/bin/python" -I -c 'import stripe'
+        "$shop/.venv/bin/python" -c 'from connect_service.service import create_app; from connect_service.register import prepare'

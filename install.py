@@ -15,6 +15,14 @@ from src.package_clean import release_paths
 
 ROOT = Path(__file__).resolve().parent
 
+CONNECT_RUNNER = '''#!/bin/sh
+set -eu
+umask 077
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+cd "$root/app"
+exec "$root/.venv/bin/python" -m uvicorn connect_service.service:create_app --factory --host 127.0.0.1 --port 8421 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log
+'''
+
 LIVE_DEMO_RUNNER = '''#!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -75,6 +83,12 @@ def install(target, mode, wheelhouse=None, print_connector=None):
                     f.write(secrets.token_urlsafe(32) + "\n")
             runner.write_text(RUNNER.format(demo=int(mode == "demo")), encoding="utf-8")
         runner.chmod(0o700)
+        if mode == "clean":
+            subprocess.run([str(python), "-c", "from connect_service.service import create_app"],
+                           cwd=code, check=True)
+            connect_runner = target / "run-stripe-connect"
+            connect_runner.write_text(CONNECT_RUNNER, encoding="utf-8")
+            connect_runner.chmod(0o700)
     except BaseException:
         shutil.rmtree(target)
         raise
@@ -97,6 +111,8 @@ def main():
     target = install(args.directory, args.mode, args.wheelhouse, args.print_connector)
     print(f"Installed in {target}")
     print(f"Start the POS with: {target / 'run-pos'}")
+    if args.mode == "clean":
+        print(f"Stripe Connect included. For platform setup see {target / 'app/connect_service/README.md'}")
     if args.mode == "live-demo":
         print("Run behind HTTPS. The storefront opens at / and the demo POS at /pos. Data resets hourly and on restart.")
     elif args.mode != "demo":

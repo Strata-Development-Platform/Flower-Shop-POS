@@ -60,6 +60,7 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 | OPS-003 | A restore is blocked by payment history or unresolved activity | Preserve the evidence and reconcile the attempt | [Restore safeguard](#ops-003-records-restore-blocked) |
 | OPS-004 | Multiple storefront tabs show “Shop hours” | Compare the HTML title with the sharing preview while hours are visible | [Storefront titles](#ops-004-storefront-titles-show-shop-hours) |
 | OPS-005 | A synthetic POS order is rejected as containing card credentials before Stripe test entry opens | Check for a top-level credit card tender and any actual credential fields | [Stripe sandbox](stripe-integration.md#local-connect-sandbox) |
+| OPS-006 | Stripe asks for test keys after a standard install | Check the running build, host defaults and approved origin | [Stripe Connect setup](#ops-006-stripe-connect-setup) |
 
 ### OPS-001 Private design missing after upgrade
 
@@ -96,3 +97,9 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 The Take Order form sends the selected tender in `payment_method`. A local test shop reproduced a 400 response before card entry because the sandbox rejected every field with that name. The validator now allows only the exact top-level POS value `credit_card`. All Stripe payment-method IDs, nested credentials and raw card fields remain prohibited.
 
 Run the Stripe attempt and Connect tests. Verify an authenticated synthetic checkout from quote through payment verification without creating an order or ledger entry. The operator should verify the direct charge in the correct test merchant's Dashboard before real-world rollout.
+
+### OPS-006 Stripe Connect setup
+
+Earlier releases shipped only the shop client and required a private registration for each installation. The standard distribution now includes the service launcher and supports automatic registration on approved hosts. Verify the [platform and host setup](../connect_service/README.md#standard-install-and-upgrade), including the original shop key, existing standalone settings and the approved HTTPS origin. Keep existing registrations intact.
+
+The distribution checks exercise clean and sample installs. The onboarding tests exercise first use, restart, identity mismatch and preservation of the same merchant. After deployment the operator should verify the intended environment and account in Shop Settings without creating a duplicate or taking payment.

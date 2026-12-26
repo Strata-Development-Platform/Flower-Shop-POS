@@ -75,6 +75,27 @@ test('Local florist setup hides keys and waits for a verified account',options,a
   assert.doesNotMatch(await page.locator("body").innerText(),/#transient/);
 });
 
+test('Unconfigured installs explain Connect and keep manual sandbox setup available',options,async t=>{
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const app=fs.readFileSync('app/static/app.js','utf8');
+  await page.setContent(app.slice(app.indexOf('<div data-provider-panel="stripe"'),app.indexOf('<div data-provider-panel="clover"')));
+  await page.addScriptTag({content:app.slice(app.indexOf('async function bindStripeTestSettings('),app.indexOf('async function bindStripeTestReaders('))});
+  await page.evaluate(()=>{
+    const panel=document.querySelector('[data-provider-panel="stripe"]');
+    panel.hidden=false;
+    window.jget=async()=>({configured:false,connect:false});
+    return window.bindStripeTestSettings(panel);
+  });
+  assert.equal(await page.getByText('Stripe Connect setup',{exact:true}).isVisible(),true);
+  assert.equal(await page.locator('input:visible').count(),0);
+  await page.getByRole('button',{name:'Advanced sandbox settings'}).click();
+  assert.equal(await page.locator('input:visible').count(),2);
+  assert.equal(await page.getByRole('button',{name:'Test saved secret key'}).isDisabled(),true);
+});
+
 test('Managed Stripe settings show both account paths and refresh status without requesting keys',options,async t=>{
   const {chromium}=require('playwright');
   const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});

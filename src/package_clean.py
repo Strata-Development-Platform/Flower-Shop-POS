@@ -34,7 +34,8 @@ class StaticScriptReferences(HTMLParser):
 
 
 def missing_local_imports(root, included):
-    """Check the flat app and src packages without importing or auto-shipping files."""
+    """Check the flat release packages without importing or auto-shipping files."""
+    packages = {"app", "src", "connect_service"}
     missing = set()
     for name in sorted(included):
         if not name.endswith(".py"):
@@ -47,14 +48,14 @@ def missing_local_imports(root, included):
                 if node.level == 1:
                     module = package + ("." + module if module else "")
                 imports = ([module + "." + item.name for item in node.names]
-                           if module in {"app", "src"} else [module])
+                           if module in packages else [module])
             elif isinstance(node, ast.Import):
                 imports = [item.name for item in node.names]
             else:
                 continue
             for module in imports:
                 parts = module.split(".")
-                if len(parts) < 2 or parts[0] not in {"app", "src"}:
+                if len(parts) < 2 or parts[0] not in packages:
                     continue
                 dependency = f"{parts[0]}/{parts[1]}.py"
                 if dependency not in included:
