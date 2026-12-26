@@ -7228,7 +7228,11 @@ async function bindStripeTestSettings(panel) {
   const attemptsPanel=panel.querySelector('[data-stripe-attempts]');
   const sandboxLink=panel.querySelector('[data-stripe-uat-link]');
   const readersPanel=panel.querySelector('[data-stripe-readers]');
-  let readersLoaded=false;
+  const setup=panel.querySelector('[data-stripe-connect]');
+  const start=setup.querySelector('[data-connect-start]'),check=setup.querySelector('[data-connect-check]');
+  const shop=setup.querySelector('[data-connect-shop]'),dashboard=setup.querySelector('[data-connect-dashboard]');
+  const connect=action=>jpost('/api/settings/stripe/test/connect',{action});
+  let readersLoaded=false,account=null;
   async function refreshAttempts(){
     const list=attemptsPanel.querySelector('[data-attempt-list]'),note=attemptsPanel.querySelector('[role="status"]');
     const data=await jget('/api/settings/stripe/test/attempts');
@@ -7258,16 +7262,60 @@ async function bindStripeTestSettings(panel) {
   });
   async function refresh() {
     const config=await jget('/api/settings/stripe/test');
+    setup.hidden=!config.connect;
+    form.hidden=!!config.connect;
+    account=config.connected_account;
+    if(config.connect){
+      shop.textContent=account?'Florist account '+account:'No test florist connected.';
+      start.textContent=account?'Continue setup':'Set up test florist';
+      start.hidden=!config.uat_enabled||config.setup_pending;
+      check.hidden=!config.uat_enabled||!account;
+      dashboard.hidden=!account;
+    }
     form.elements.publishable_key.value=config.publishable_key||'';
     form.elements.secret_key.value='';
     test.disabled=!config.configured;
-    sandboxLink.hidden=!(config.uat_enabled&&config.configured);
+    sandboxLink.hidden=config.connect||!(config.uat_enabled&&config.configured);
     readersPanel.hidden=!(config.terminal_enabled&&config.configured);
     if(!readersPanel.hidden&&!readersLoaded){readersLoaded=true;bindStripeTestReaders(readersPanel);}
     attemptsPanel.hidden=!config.uat_enabled;
     if(config.uat_enabled)await refreshAttempts();
-    status.textContent=config.configured?'Test keys saved. Live payments are unavailable.':'No Stripe test keys saved.';
+    if(config.connect){
+      status.textContent=config.setup_pending?'Account creation is unverified. Ask the operator to find the original setup in Stripe.':
+        !config.uat_enabled?'Sandbox testing requires selling permission and an enabled local test shop.':
+        account?'Check status after returning from Stripe.':'Set up one fictional US florist in the Stripe sandbox.';
+    }else status.textContent=config.configured?'Test keys saved. Live payments are unavailable.':'No Stripe test keys saved.';
   }
+  start.onclick=async()=>{
+    const tab=window.open('about:blank','_blank');
+    if(!tab){status.textContent='Allow a new tab to open Stripe setup.';return;}
+    tab.opener=null;
+    start.disabled=check.disabled=true;
+    status.textContent='Opening Stripe setup…';
+    try{
+      const result=await connect(account?'resume':'create');
+      tab.location.replace(result.url);
+      await refresh();
+    }catch(err){
+      tab.close();
+      try{await refresh();}catch{start.hidden=true;}
+      status.textContent=err.message||'Refresh settings to check the original setup.';
+    }finally{start.disabled=check.disabled=false;}
+  };
+  check.onclick=async()=>{
+    start.disabled=check.disabled=true;
+    sandboxLink.hidden=true;
+    status.textContent='Checking the florist account with Stripe…';
+    try{
+      const info=await connect('status');
+      if(info.account!==account)throw new Error('The florist account changed. Refresh settings.');
+      status.textContent=[info.submitted?'Details submitted':'Setup incomplete',
+        info.cards?'Test cards enabled':'Test cards unavailable',info.payouts?'Test payouts enabled':'Test payouts unavailable'].join(' · ');
+      sandboxLink.hidden=!info.cards;
+      start.hidden=info.cards&&info.payouts&&info.submitted;
+    }catch(err){status.textContent=err.message||'Could not verify the florist account.';}
+    finally{start.disabled=check.disabled=false;}
+  };
   form.onsubmit=async event=>{
     event.preventDefault();
     const buttons=[...form.querySelectorAll('button')],wasTestDisabled=test.disabled;
@@ -7788,7 +7836,16 @@ async function renderSettings() {
       <label>Payment processor <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["clover", "Clover terminal"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Select Clover to route touch-register card sales to the assigned terminal. Other gateways use their configured checkout modes.</p><p role="status" data-provider-status></p>
       <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Choose an environment to manage its credentials and payment tools.</p><p role="status">Loading configuration…</p><div data-cardpointe-config></div></div>
-      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-readers hidden><h4>Stripe test readers</h4><p>Discovery supports compatible server-driven test readers. Reader payments are not enabled.</p><button type="button" data-discover>Discover test readers</button><div data-reader-list></div><button type="button" data-save-readers disabled>Save test reader assignments</button><p role="status"></p></section><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
+      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Sandbox only. Use fictional orders and Stripe test cards. Live payments are off.</p>
+      <section data-stripe-connect hidden>
+        <h4>Connect a test florist</h4>
+        <p>The florist receives each test payment directly. Strata bills separately for software.</p>
+        <p data-connect-shop></p>
+        <button type="button" data-connect-start hidden>Set up test florist</button>
+        <button type="button" data-connect-check hidden>Check status</button>
+        <a href="https://dashboard.stripe.com/" target="_blank" rel="noopener noreferrer" hidden data-connect-dashboard>Open Stripe Dashboard</a>
+      </section>
+      <form autocomplete="off" hidden><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-readers hidden><h4>Stripe test readers</h4><p>Discovery supports compatible server-driven test readers. Reader payments are not enabled.</p><button type="button" data-discover>Discover test readers</button><div data-reader-list></div><button type="button" data-save-readers disabled>Save test reader assignments</button><p role="status"></p></section><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
       <div data-provider-panel="clover" hidden><h3>Clover terminal</h3>${connectorDownload}<p>Assign the register and terminal in the server’s Clover configuration. Use Cloud Pay Display, local HTTPS, or pair the Windows connector under Printing for a USB Mini. Reopen the touch register after changing processors.</p><p>Storefront payments use the shop’s online checkout configuration.</p></div>
       <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>
     </section></div>

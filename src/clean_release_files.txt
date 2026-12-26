@@ -23,6 +23,7 @@ app/cardpointe_register.py
 app/cardpointe_test_accounts.py
 app/cardpointe_sandbox_cleanup.py
 app/cardpointe_settings.py
+app/stripe_connect.py
 app/stripe_gateway.py
 app/stripe_pos_test.py
 app/stripe_settings.py
