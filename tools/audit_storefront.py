@@ -102,6 +102,10 @@ def audit(origin, fetch, expected=(), aliases=()):
                 "noindex" in fields.get("robots", "") or fields.get("bad_schema") or
                 not all(fields.get(k) for k in ("title", "description", "h1"))):
             errors.append("check page " + path)
+        for field in ("title", "description"):
+            if fields.get(field) and any(fields.get(f"{network}:{field}") != fields[field]
+                                         for network in ("og", "twitter")):
+                errors.append(f"search and sharing {field} mismatch {path}")
         for href in page.links:
             dest = urlsplit(urljoin(url, href))
             if dest.netloc == urlsplit(origin).netloc and PUBLIC.fullmatch(dest.path):

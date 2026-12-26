@@ -676,7 +676,7 @@ def listing_path(data, path):
     return path + (f"?page={page}" if page > 1 else "")
 
 
-def structured(data, path, section, item):
+def structured(data, path, section, item, *, title="", description=""):
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     if not base:
@@ -685,7 +685,7 @@ def structured(data, path, section, item):
     website = {"@id": base + "/#website"}
     if section == "products":
         value = {"@context": "https://schema.org", "@type": "Product", "name": item["title"],
-                 "url": base + path, "description": item["description"]}
+                 "url": base + path, "description": item["description"] or description}
         if item["sku"]:
             value["sku"] = item["sku"]
         images = product_images(base, item)
@@ -732,12 +732,17 @@ def structured(data, path, section, item):
     elif section == "areas":
         value = {"@context": "https://schema.org", "@type": "Service", "serviceType": "Flower delivery",
                  "url": base + path, "provider": organization,
-                 "areaServed": ", ".join(filter(None, (item["name"], item["region"])))}
+                 "areaServed": delivery_destination(item)}
     elif section in ("about", "contact"):
         value = {"@context": "https://schema.org", "@type": "AboutPage" if section == "about" else "ContactPage",
                  "url": base + path, "isPartOf": website, "about": organization}
     else:
         return ""
+    if section in ("catalog", "collections", "delivery", "areas", "about", "contact"):
+        if title:
+            value["name"] = title
+        if description:
+            value["description"] = description
     return f'<script type="application/ld+json">{json_script(value)}</script>'
 
 
@@ -752,17 +757,77 @@ def search_description(text):
     return excerpt[:159].rsplit(" ", 1)[0].rstrip(",. –-") + "…"
 
 
+def place_name(city, region):
+    if not city or not region or city.casefold().endswith(", " + region.casefold()):
+        return city
+    return f"{city}, {region}"
+
+
+def shop_locality(data):
+    """Only use public branches. Don't pick an arbitrary city for a multi-city shop."""
+    places = {}
+    for row in data["locations"]:
+        place = place_name(row["city"], row.get("region"))
+        if place:
+            places.setdefault(place.casefold(), place)
+    return " and ".join(places.values()) if len(places) <= 2 else ""
+
+
+def delivery_destination(item):
+    if item.get("kind") == "facility":
+        return item["name"]
+    if item.get("kind") == "zip" and re.fullmatch(r"\d{5}", item["name"]):
+        return "ZIP code " + item["name"]
+    return place_name(item["name"], item["region"])
+
+
+def delivery_heading(item):
+    preposition = "to" if item.get("kind") in ("facility", "zip") else "in"
+    return f"Flower delivery {preposition} {delivery_destination(item)}"
+
+
+def search_title(data, section, item, title, place):
+    name = data["shop"]["name"]
+    if section == "home":
+        local = f"{place} Florist | {name}"
+        return local if place and place.casefold() not in name.casefold() and len(local) <= 65 else name
+    if section == "collections" and sum(row["name"] == title for row in data["collections"]) > 1:
+        parent = next((row for row in data["collections"] if category_key(row) == category_parent(item)), None)
+        if parent:
+            title = f'{title} | {parent["name"]}'
+    if title == name or title == f"About {name}":
+        return title
+    branded = f"{title} | {name}"
+    if section in ("products", "collections", "pages", "catalog", "locations") and place:
+        local = f"{title} in {place} | {name}"
+        cities = [item["city"]] if section == "locations" else [row["city"] for row in data["locations"]]
+        if len(local) <= 65 and not any(city and city.casefold() in title.casefold() for city in cities):
+            return local
+    if section == "areas" and len(branded) > 65:
+        return title if len(title) <= 65 else item["name"] + " | Flower delivery"
+    return branded
+
+
 def metadata(data, section, item, title, description):
     shop = data["shop"]
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
     name = shop["name"]
-    towns = list(dict.fromkeys(row["city"] for row in data["locations"] if row["city"]))
-    local = " in " + " and ".join(towns[:2]) if towns else ""
-    if section == "home":
-        page_title = name + (" | Flower Delivery" + local if local else "")
-    else:
-        page_title = title if title == name or title == f"About {name}" else f"{title} | {name}"
-    if section == "catalog":
+    place = place_name(item["city"], item.get("region")) if section == "locations" else shop_locality(data)
+    local = f" in {place}" if place else ""
+    page_title = meta.get("seo_title") or search_title(data, section, item, title, place)
+    if meta.get("seo_description"):
+        return page_title, meta["seo_description"]
+    if section == "products":
+        options = ", ".join(size["name"] for size in item["sizes"])
+        details = description or item["subtitle"] or (f"Sizes include {options}." if options else "")
+        status = availability_text(item) + ". " if item["availability"] != "available" else ""
+        description = f"{status}{title} from {name}{local}. {listing_price(item)}. {details}"
+    elif section == "collections":
+        description = f"Explore the {title} collection from {name}{local}. {description}"
+    elif section == "areas":
+        details = description or "Contact the shop to confirm delivery timing and fees."
+        description = f"{title} from {name}. {details}"
+    elif section == "catalog":
         description = f"Browse flowers and arrangements from {name}{local}. Explore collections, sizes and prices."
     elif section == "delivery":
         # The policy page also displays shop["delivery"]. Describe the directory separately.
@@ -770,14 +835,7 @@ def metadata(data, section, item, title, description):
     if not description:
         if section == "locations":
             address = ", ".join(filter(None, (item["address"], item["city"], item["region"], item["zip"])))
-            description = " ".join(filter(None, (title, address, item["hours"], item["phone"] or shop["phone"])))
-        elif section == "products":
-            options = ", ".join(size["name"] for size in item["sizes"])
-            description = f"{title} from {name}{local}. " + (f"Sizes include {options}." if options else item["subtitle"])
-        elif section == "collections":
-            description = f"Explore the {title} collection from {name}{local}."
-        elif section == "areas":
-            description = f"{title} from {name}. Contact the shop to confirm delivery timing and fees."
+            description = " ".join(filter(None, (title, address, item["phone"] or shop["phone"])))
         elif section == "home":
             description = f"Explore local flower arrangements from {name}{local}."
         elif section == "contact":
@@ -786,13 +844,7 @@ def metadata(data, section, item, title, description):
             description = f"Request a wedding or event consultation with {name}{local}."
         else:
             description = f"{page_title}. Explore flowers from {name}{local}."
-    if section == "areas" and len(page_title) > 65:
-        page_title = title
-        if len(title) > 65:
-            page_title = item["name"] + " | Flower delivery"
-    if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
-        description = search_description(f"{listing_price(item)}. {description}")
-    return meta.get("seo_title") or page_title, meta.get("seo_description") or search_description(description)
+    return page_title, search_description(description)
 
 
 def search_records(data):
@@ -807,11 +859,12 @@ def search_records(data):
                 values = metadata(data, "home", None, row.get("headline") or name, row["intro"])
             else:
                 path = url_for(section, row)
-                title = "Flower delivery to " + ", ".join(filter(None, (name, row["region"]))) if section == "areas" else name
+                title = delivery_heading(row) if section == "areas" else name
                 values = metadata(data, section, row, title, row["description"])
             messages, suggestions = [], []
             records[path] = {"section": section, "path": path, "name": name,
                              "snippet": dict(zip(("title", "description"), values)),
+                             "automatic": {"title": not row.get("seo_title"), "description": not row.get("seo_description")},
                              "messages": messages, "suggestions": suggestions}
             def compare(label, text):
                 key = (label, " ".join(text.casefold().split()))
@@ -862,11 +915,11 @@ def search_review(data, published, draft):
         prior = previous.pop(path, None)
         hints = row["messages"] or row["suggestions"]
         changed = not prior or prior["snippet"] != row["snippet"]
-        if not hints and not changed and not (prior["messages"] or prior["suggestions"]):
-            continue
         status = "New" if not prior else "Changed" if changed else "Existing"
         if prior and not hints and (prior["messages"] or prior["suggestions"]):
             status = "Resolved"
+        elif not changed and not hints:
+            status = "Unchanged"
         result.append({**row, "index": indices.get(path), "status": status,
                        "published": prior["snippet"] if prior else None})
     for path, row in previous.items():
@@ -874,7 +927,8 @@ def search_review(data, published, draft):
         result.append({**row, "status": "Removed", "index": None, "published": row["snippet"], "snippet": None,
                        "messages": [] if redirected else ["This page will disappear. Check its old links before publishing."],
                        "suggestions": []})
-    return sorted(result, key=lambda row: (not row["messages"], row["status"] == "Existing", not row["suggestions"]))
+    return sorted(result, key=lambda row: (row["status"] == "Unchanged", not row["messages"],
+                                           row["status"] == "Existing", not row["suggestions"]))
 
 
 def breadcrumbs(data, section, item, path, title, base):
@@ -1123,7 +1177,7 @@ def content(data, path, section, item, *, preview=False, bloom=False, demo=False
         return "Flower delivery", shop["delivery"], (page_heading("Flower delivery", shop, "delivery")
                 + directory(path, data, indexed=bloom) + area_selection(path, data))
     if section == "areas":
-        title = "Flower delivery to " + ", ".join(filter(None, (item["name"], item["region"])))
+        title = delivery_heading(item)
         zips = f'<p>ZIP codes served: {esc(item["zips"])}</p>' if item["zips"] else ""
         return title, item["description"], (heading(title, item["description"]) + zips
                 + link(path, "/catalog/", "Browse flowers", css="button") + town_details(data, path, item)
@@ -1398,7 +1452,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
     announcement += "".join(schedule_notice(note) for note in data.get("_notices", []))
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
-    data_markup = structured(data, path, section, item) + trail_schema if indexable else ""
+    data_markup = (structured(data, path, section, item, title=title, description=description)
+                   + trail_schema if indexable else "")
     scripts = ""
     if not preview:
         scripts = f'<script defer src="{esc(cart_url(path))}"></script>'
@@ -1498,8 +1553,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer>"""
     else:
         layout = preview_note + announcement + layout
-    for title, lines in data.get("_hours", []):
-        layout += (f'<details class="flower-hours"><summary>{esc(title)}</summary>'
+    for hours_label, lines in data.get("_hours", []):
+        layout += (f'<details class="flower-hours"><summary>{esc(hours_label)}</summary>'
                    + "".join(f"<div>{esc(line)}</div>" for line in lines) + "</details>")
     tracking = ' data-campaign-tracking="on"' if shop.get("campaign_tracking") and not preview else ""
     theme_style = ""

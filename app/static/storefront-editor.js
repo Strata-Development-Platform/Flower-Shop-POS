@@ -234,7 +234,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
 
   function searchPreview(root, noun) {
     return `<details><summary>Google and sharing preview</summary>
-      <p class="sub">We fill these in from the ${noun}. Change them only if you want different wording in search results or shared links.</p>
+      <p class="sub">Leave either field blank to generate it from the ${noun} and public shop details. Save and check the draft under Publish to see the wording. Clear a custom field to return it to automatic updates.</p>
       ${textFields(root, [["seo_title", "Search title"], ["seo_description", "Search description", {area:true}]])}
       ${root === "shop" ? "" : field(`${root}.slug`, "Page link ending", {placeholder:"Automatically generated"})}</details>`;
   }
@@ -929,37 +929,57 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${richField("shop.returns","Returns and satisfaction guarantee")}${richField("shop.privacy","Privacy")}`;
   }
 
-  let review = null, reviewPage = 0;
+  let review = null, reviewPage = 0, reviewQuery = "", reviewAll = false;
   const sections = {shop:"shop", products:"catalog", collections:"categories", pages:"content", areas:"delivery", locations:"delivery"};
+
+  function reviewList(rows) {
+    return rows.length ? "<ul>" + rows.map(value => "<li>" + esc(value) + "</li>").join("") + "</ul>" : "";
+  }
 
   function showReview() {
     const target = fields.querySelector("[data-check-result]");
     if (!target || !review || dirty) return;
-    const list = rows => rows.length ? "<ul>" + rows.map(value => "<li>" + esc(value) + "</li>").join("") + "</ul>" : "";
-    const snippet = (label, value) => value ? `<div><strong>${label}</strong><p>${esc(value.title)}<br>${esc(value.description)}</p></div>` : "";
+    target.innerHTML = `<p>Saved draft · ${review.pages} pages · ${review.links} old links. This checks local destinations only.</p>
+      ${review.issues.length ? "<strong>Fix before publishing</strong>" + reviewList(review.issues) : ""}
+      ${reviewList(review.general)}
+      <h4>Search and sharing review</h4>
+      <p class="sub">Compare changes and suggestions, or search all editable previews. Search engines may use different wording.</p>
+      <div class="bar">
+        <label>Find a page <input type="search" data-review-query value="${esc(reviewQuery)}" placeholder="Name, link or search text"></label>
+        <label><input type="checkbox" data-review-all ${reviewAll ? "checked" : ""}> Include unchanged pages</label>
+      </div>
+      <div data-review-results></div>`;
+    showReviewResults();
+  }
+
+  function showReviewResults() {
+    const target = fields.querySelector("[data-review-results]");
+    if (!target || !review || dirty) return;
+    const snippet = (label, value, automatic) => value ? `<div><strong>${label}</strong>
+      <p>${esc(value.title)}<br>${esc(value.description)}</p>
+      ${automatic ? `<p class="sub">Title · ${automatic.title ? "Automatic" : "Custom"} &nbsp; Description · ${automatic.description ? "Automatic" : "Custom"}</p>` : ""}</div>` : "";
     const start = reviewPage * 12;
-    const rows = review.review;
+    const query = reviewQuery.trim().toLowerCase();
+    const rows = review.review.filter(row => query
+      ? [row.name, row.path, row.snippet?.title, row.snippet?.description, row.published?.title, row.published?.description]
+          .some(value => value?.toLowerCase().includes(query))
+      : reviewAll || row.status !== "Unchanged");
     const buttons = `<div class="bar">
       <button type="button" class="secondary" data-review-page="-1" ${start ? "" : "disabled"}>Previous</button>
       <span>${start+1}–${Math.min(start+12, rows.length)} of ${rows.length}</span>
       <button type="button" class="secondary" data-review-page="1" ${start+12 < rows.length ? "" : "disabled"}>Next</button>
     </div>`;
-    target.innerHTML = `<p>Saved draft · ${review.pages} pages · ${review.links} old links. This checks local destinations only.</p>
-      ${review.issues.length ? "<strong>Fix before publishing</strong>" + list(review.issues) : ""}
-      ${list(review.general)}
-      <h4>Search and sharing review</h4>
-      <p class="sub">Compare saved changes with the published copy. Search engines may use different wording. Suggestions are optional.</p>
-      ${rows.length > 12 ? buttons : ""}
-      ${rows.slice(start, start+12).map((row, i) => `<article class="website-item">
+    target.innerHTML = `${rows.length > 12 ? buttons : ""}
+      ${rows.slice(start, start+12).map(row => `<article class="website-item">
         <h5>${esc(row.name)} · ${esc(row.status)}</h5><p class="sub">${esc(row.path)}</p>
-        <div class="cols">${snippet("Published", row.published)}${snippet("Saved draft", row.snippet)}</div>
-        ${row.messages.length ? "<strong>Review</strong>" + list(row.messages) : ""}
-        ${row.suggestions.length ? "<strong>Suggestions</strong>" + list(row.suggestions) : ""}
+        <div class="cols">${snippet("Published", row.published)}${snippet("Saved draft", row.snippet, row.automatic)}</div>
+        ${row.messages.length ? "<strong>Review</strong>" + reviewList(row.messages) : ""}
+        ${row.suggestions.length ? "<strong>Suggestions</strong>" + reviewList(row.suggestions) : ""}
         ${row.snippet ? `<div class="bar">
-          ${row.section === "shop" || Number.isInteger(row.index) ? `<button type="button" data-review-edit="${start+i}">Edit this page</button>` : ""}
+          ${row.section === "shop" || Number.isInteger(row.index) ? `<button type="button" data-review-edit="${review.review.indexOf(row)}">Edit this page</button>` : ""}
           <a target="_blank" rel="noopener" href="${endpoint}/preview${esc(row.path)}">Preview saved page</a>
         </div>` : ""}
-      </article>`).join("") || "<p>No page changes or suggestions.</p>"}
+      </article>`).join("") || (query ? "<p>No matching pages.</p>" : "<p>No page changes or suggestions.</p>")}
       ${rows.length > 12 ? buttons : ""}`;
   }
 
@@ -976,6 +996,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       if (result.revision !== model.revision) throw new Error("The saved draft changed. Reload Website settings to review it.");
       review = result;
       reviewPage = 0;
+      reviewQuery = "";
+      reviewAll = false;
       showReview();
       if (publishing && !result.issues.length) {
         const changed = result.review.filter(row => ["New","Changed","Removed"].includes(row.status)).length;
@@ -994,7 +1016,10 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   function showPublish() {
     return `<h4>Publish your website</h4>
       ${field("shop.website_url", "Public website address", {type:"url", placeholder:"https://www.yourflowershop.com"})}
-      <p class="sub">Use the address customers will visit. We create page links, search descriptions, and a sitemap automatically.</p>
+      <p class="sub">Use the address customers will visit. We create page links, search previews and a sitemap automatically.</p>
+      <p class="sub">${model.indexnow_configured
+        ? "IndexNow configured. Publishing to the verified live site sends changed public links to participating search engines."
+        : "IndexNow is off. Your host can enable automatic notifications for changes to public pages."}</p>
       ${model.verified_origin ? `<p class="sub">Verified hosting address: ${esc(model.verified_origin)}</p>` : ""}
       ${model.has_published && model.address_target && model.address_target !== model.published_origin
         ? `<p>Published address: ${esc(model.published_origin)}</p>
@@ -1173,6 +1198,13 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   fields.oninput = event => {
+    if (event.target.matches("[data-review-query],[data-review-all]")) {
+      reviewQuery = fields.querySelector("[data-review-query]").value;
+      reviewAll = fields.querySelector("[data-review-all]").checked;
+      reviewPage = 0;
+      showReviewResults();
+      return;
+    }
     if (event.target.matches("[data-banner-picker]")) {
       bannerKey = event.target.value;
       draw();
@@ -1421,7 +1453,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     if (button.matches("[data-check-site]")) return checkDraft(false);
     if (button.hasAttribute("data-review-page") && review && !dirty) {
       reviewPage += Number(button.dataset.reviewPage);
-      showReview();
+      showReviewResults();
       fields.querySelector("[data-check-result]").scrollIntoView({block:"start"});
       return;
     }

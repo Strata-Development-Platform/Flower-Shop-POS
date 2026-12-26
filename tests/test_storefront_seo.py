@@ -1,6 +1,9 @@
 """Integration checks with disposable shops only."""
 from contextlib import closing
+import html
+import json
 import os
+import re
 from unittest.mock import patch
 import unittest
 
@@ -17,6 +20,7 @@ class SeoTest(unittest.TestCase):
         self.origin = "https://flowers.example.test"
         self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1",
             "POS_STOREFRONT_ORIGIN":self.origin, "POS_STOREFRONT_ALIASES":"old.example.test",
+            "POS_STOREFRONT_INDEXNOW_KEY":"",
             "POS_STOREFRONT_DESIGN":"virginia-heritage"}))
         self.draft = {"shop":{"name":"Sample", "phone":"5551234", "website_url":self.origin,
                                "heritage_layout":"bloom"}}
@@ -30,12 +34,201 @@ class SeoTest(unittest.TestCase):
         self.api("POST", "/publish", {"revision":1})
         self.api("POST", "/activation", {"revision":2,"enabled":True})
 
+    def test_displaying_hours_preserves_page_titles(self):
+        from app import storefront_schedule as schedule
+
+        self.draft["products"] = [{"sku": "SKU0", "fn_id": "0", "seo_title": "Roses & lilies"}]
+        self.publish()
+        paths = ["/", "/catalog/", "/delivery/", "/products/flower-0/"]
+        def title(page):
+            return page.partition("<title>")[2].partition("</title>")[0]
+
+        original = {path: title(self.client.get(path).text) for path in paths}
+        self.assertEqual(original["/products/flower-0/"], "Roses &amp; lilies")
+        self.assertEqual(len(set(original.values())), len(paths))
+        cfg = schedule.defaults()
+        cfg["enabled"] = True
+        with patch.object(schedule, "configuration", return_value=cfg):
+            for path, expected in original.items():
+                with self.subTest(path=path):
+                    page = self.client.get(path).text
+                    self.assertIn("Shop hours</summary>", page)
+                    self.assertEqual(title(page), expected)
+                    self.assertIn(f'<meta property="og:title" content="{expected}">', page)
+                    self.assertIn(f'<meta name="twitter:title" content="{expected}">', page)
+
+    def test_local_snippets_match_saved_preview_public_page_and_schema(self):
+        self.draft["shop"]["headline"] = "Happy holidays!"
+        self.draft["locations"] = [{"name": "Main", "city": "Ashland", "region": "VA"}]
+        self.draft["collections"] = [{"name": "Birthday Flowers", "description": "Seasonal roses and lilies."}]
+        self.draft["products"] = [{"sku": "SKU0", "fn_id": "0", "availability": "available",
+                                   "collection": "Birthday Flowers", "description": "Roses & lilies. " * 24,
+                                   "sizes": [{"name": "As shown", "price": "25.00"}]}]
+        self.draft["areas"] = [{"name": "Ashland", "region": "VA"},
+                               {"name": "23005", "kind": "zip", "region": "VA"},
+                               {"name": "Hospitals & care", "kind": "facility", "region": "VA"}]
+        self.publish()
+        rows = {r["path"]: r for r in self.api("GET", "/check").json()["review"]}
+        titles = {"/": "Ashland, VA Florist | Sample",
+                  "/products/flower-0/": "Flower 0 in Ashland, VA | Sample",
+                  "/collections/birthday-flowers/": "Birthday Flowers in Ashland, VA | Sample",
+                  "/delivery/ashland/": "Flower delivery in Ashland, VA | Sample",
+                  "/delivery/23005/": "Flower delivery to ZIP code 23005 | Sample",
+                  "/delivery/hospitals-care/": "Flower delivery to Hospitals & care | Sample"}
+        for path, title in titles.items():
+            with self.subTest(path=path):
+                row = rows[path]
+                self.assertEqual(row["snippet"]["title"], title)
+                self.assertEqual(row["automatic"], {"title": True, "description": True})
+                desc = row["snippet"]["description"]
+                self.assertLessEqual(len(desc), 160)
+                public = self.client.get(path).text
+                for page in (public, self.api("GET", "/preview" + path).text):
+                    self.assertIn(f"<title>{html.escape(title)}</title>", page)
+                    self.assertIn(f'name="description" content="{html.escape(desc)}"', page)
+                if path.startswith(("/collections/", "/delivery/")):
+                    schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', public)[1])
+                    self.assertEqual((schema["name"], schema["description"]), (title, desc))
+        self.assertEqual(rows["/"]["status"], "Unchanged")
+        description = rows["/products/flower-0/"]["snippet"]["description"]
+        for text in ("From $10.00", "As shown $25.00", "Roses & lilies", "Ashland, VA"):
+            self.assertIn(text, description)
+        self.assertNotIn("Happy holidays!", rows["/"]["snippet"]["title"])
+        self.assertNotIn("Hospitals &amp; care, VA", self.client.get("/delivery/hospitals-care/").text)
+        self.assertNotIn("automatic", self.client.get("/storefront.json").json()["products"][0])
+
+    def test_each_search_field_can_be_custom_or_automatic(self):
+        self.draft["locations"] = [{"name":"Main", "city":"Ashland", "region":"VA"}]
+        self.draft["products"] = [{"sku":"SKU0", "fn_id":"0", "seo_title":"Fresh & local", "availability":"call-only"},
+                                  {"sku":"SKU1", "fn_id":"1", "seo_description":"Our own copy."}]
+        self.publish(2)
+        self.draft["locations"][0]["city"] = "Aylett"
+        self.api("PUT", body={"revision":3, "draft":self.draft})
+        rows = {r["path"]: r for r in self.api("GET", "/check").json()["review"]}
+        first, second = (rows[f"/products/flower-{i}/"] for i in range(2))
+        self.assertEqual(first["automatic"], {"title":False, "description":True})
+        self.assertEqual(second["automatic"], {"title":True, "description":False})
+        self.assertEqual(first["snippet"]["title"], "Fresh & local")
+        self.assertIn("Contact the shop to order", first["snippet"]["description"])
+        self.assertIn("Ashland", first["published"]["description"])
+        self.assertIn("Aylett", first["snippet"]["description"])
+        self.assertEqual(second["snippet"]["description"], "Our own copy.")
+        self.assertIn("Aylett", second["snippet"]["title"])
+        self.assertIn("Ashland", second["published"]["title"])
+        self.api("POST", "/publish", {"revision":4})
+        self.assertIn("Fresh &amp; local", self.client.get(first["path"]).text)
+        self.assertIn('name="description" content="Our own copy."', self.client.get(second["path"]).text)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=0 WHERE sku='SKU0'")
+        self.assertIn('name="description" content="Sold out.', self.client.get(first["path"]).text)
+
+    def test_local_titles_do_not_guess_or_repeat_a_branch(self):
+        from app import storefront_pages as pages
+        data = {"shop":{"name":"Sample"}, "locations":[]}
+        def title(text):
+            return pages.search_title(data, "pages", {}, text, pages.shop_locality(data))
+        self.assertEqual(title("Weddings"), "Weddings | Sample")
+        data["locations"] = [{"city": "Ashland", "region":"VA"}, {"city":"ASHLAND", "region":"VA"}]
+        self.assertEqual(title("Weddings"), "Weddings in Ashland, VA | Sample")
+        self.assertEqual(title("Ashland weddings"), "Ashland weddings | Sample")
+        data["locations"].extend([{"city":"Aylett", "region":"VA"}, {"city":"Salem", "region":"VA"}])
+        self.assertEqual(title("Weddings"), "Weddings | Sample")
+        groups = [{"id":"1", "name":"Sympathy"}, {"id":"2", "name":"Birthday"},
+                  {"parent_id":"1", "name":"Plants"}, {"parent_id":"2", "name":"Plants"}]
+        data["collections"] = groups
+        self.assertEqual(pages.search_title(data, "collections", groups[2], "Plants", ""),
+                         "Plants | Sympathy | Sample")
+
+    def test_indexnow_only_sends_public_changes_after_publication(self):
+        from app import storefront_indexnow
+        key = "sample-key-12345"
+        self.enterContext(patch.dict(os.environ, POS_STOREFRONT_INDEXNOW_KEY=key))
+        connection = self.enterContext(patch.object(storefront_indexnow, "HTTPSConnection"))
+        client = connection.return_value
+        client.getresponse.return_value.status = 202
+        def sent():
+            connection.assert_called_once_with("api.indexnow.org", timeout=5)
+            client.request.assert_called_once()
+            method, path, body, headers = client.request.call_args.args
+            self.assertEqual((method, path), ("POST", "/indexnow"))
+            payload = json.loads(body)
+            self.assertEqual(payload["host"], "flowers.example.test")
+            self.assertEqual(payload["key"], key)
+            self.assertEqual(set(payload), {"host", "key", "urlList"})
+            connection.reset_mock()
+            return payload["urlList"]
+
+        self.draft["products"] = [{"sku":"SKU0", "fn_id":"0"}, {"sku":"SKU1", "fn_id":"1"},
+                                  {"sku":"SKU2", "fn_id":"2", "listed":False}]
+        self.draft["redirects"] = [{"old":"/old.html", "new":"/catalog/"}]
+        self.publish(3)
+        self.assertTrue(self.api("GET").json()["indexnow_configured"])
+        from xml.etree import ElementTree
+        sitemap = ElementTree.fromstring(self.client.get("/sitemap.xml").content)
+        urls = sorted(row.findtext("{*}loc") for row in sitemap)
+        self.assertEqual(sent(), urls)
+        self.assertNotIn(self.origin + "/checkout/", urls)
+        self.assertNotIn(self.origin + "/products/flower-2/", urls)
+        path = f"/{key}.txt"
+        proof = self.client.get(self.origin + path)
+        self.assertEqual((proof.status_code, proof.text), (200, key))
+        self.assertIn("noindex", proof.headers["x-robots-tag"])
+        self.assertEqual(self.client.get("https://old.example.test" + path).status_code, 404)
+        self.assertNotIn(key, self.client.get("/storefront.json").text)
+        self.api("GET", "/preview" + path, status=404)
+        self.api("POST", "/publish", {"revision":3})
+        self.draft["products"][0]["description"] = "A brighter arrangement."
+        self.api("PUT", body={"revision":4, "draft":self.draft})
+        self.api("GET", "/check")
+        self.api("POST", "/publish", {"revision":4}, status=409)
+        connection.assert_not_called()
+        self.api("POST", "/publish", {"revision":5})
+        self.assertEqual(sent(), [self.origin + "/products/flower-0/"])
+        self.draft["products"][0]["listed"] = False
+        self.api("PUT", body={"revision":6, "draft":self.draft})
+        self.api("POST", "/publish", {"revision":7})
+        removed = sent()
+        self.assertIn(self.origin + "/products/flower-0/", removed)
+        self.assertNotIn(self.origin + "/products/flower-1/", removed)
+        self.assertNotIn(self.origin + "/old.html", removed)
+        self.assertNotIn(self.origin + "/checkout/", removed)
+        self.api("POST", "/unpublish", {"revision":8})
+        connection.assert_not_called()
+        self.assertNotEqual(self.client.get(self.origin + path).text, key)
+
+    def test_indexnow_is_optional_and_cannot_break_publish(self):
+        from app import storefront_indexnow
+        send = self.enterContext(patch.object(storefront_indexnow, "submit", side_effect=TimeoutError))
+        self.publish()
+        self.assertFalse(self.api("GET").json()["indexnow_configured"])
+        send.assert_not_called()
+        with patch.dict(os.environ, POS_STOREFRONT_INDEXNOW_KEY="not valid!"):
+            self.assertFalse(storefront_indexnow.verification_key(self.main))
+        with patch.dict(os.environ, POS_STOREFRONT_INDEXNOW_KEY="sample-key-12345"):
+            with patch.object(self.main, "LIVE_DEMO", True):
+                self.assertFalse(storefront_indexnow.verification_key(self.main))
+            self.draft["shop"]["seo_title"] = "A new public title"
+            self.api("PUT", body={"revision":3, "draft":self.draft})
+            with self.assertLogs(self.main.LOGGER, level="WARNING") as messages:
+                self.api("POST", "/publish", {"revision":4})
+            self.assertNotIn("sample-key-12345", str(messages.output))
+            self.assertIn("<title>A new public title</title>", self.client.get("/").text)
+            send.assert_called_once()
+
     def test_audit(self):
         self.publish()
         def fetch(url, method="GET"):
             return self.client.request(method, url)
         report = audit(self.origin, fetch, ["/products/flower-0/"], ["https://old.example.test"])
         self.assertEqual(report["errors"], [])
+        def wrong_title(url, method="GET"):
+            result = fetch(url, method)
+            if url == self.origin + "/":
+                from httpx import Response
+                return Response(200, headers=result.headers,
+                                content=result.content.replace(b"<title>Sample</title>", b"<title>Shop hours</title>"))
+            return result
+        self.assertIn("search and sharing title mismatch /", audit(self.origin, wrong_title)["errors"])
         self.assertNotIn("/checkout/", report["pages"])
         self.assertIn("missing from sitemap /products/missing/",
                       audit(self.origin, fetch, ["/products/missing/"])["errors"])
