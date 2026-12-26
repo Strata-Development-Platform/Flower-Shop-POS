@@ -3344,7 +3344,15 @@ async function renderNewOrder() {
   }
   if (activeStaff.admin && window.POSStripeSandbox) {
     jget('/api/settings/stripe/test').then(config=>{
-      if (!config.uat_enabled || !config.configured || state.tab !== 'new' || !$('#save-order')) return;
+      if (state.tab !== 'new' || !$('#save-order')) return;
+      if(config.managed_uat){
+        const hosted=document.createElement('button');
+        hosted.type='button';hosted.className='secondary';hosted.textContent='Test with Stripe Checkout';
+        hosted.onclick=()=>saveOrder(false,'stripe-hosted');
+        $('#save-order').after(hosted);
+        return;
+      }
+      if(!config.uat_enabled||!config.configured)return;
       const test=document.createElement('button');
       test.type='button';test.className='secondary';test.textContent='Test Stripe card payment (UAT)';
       test.onclick=()=>saveOrder(false,'stripe');
@@ -4441,6 +4449,17 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
       if (config?.ledger_enabled) sandbox = true;
       if (expectedMode === "production" && (sandbox || !window.POSCardPointeProduction))
         throw new Error("Card processing changed. Reload before paying.");
+    }
+    if (sandbox === 'stripe-hosted') {
+      const tab=window.open('about:blank','_blank');
+      if(!tab)throw new Error('Allow a new tab for Stripe Checkout.');
+      tab.opener=null;
+      try{
+        const result=await jpost('/api/settings/stripe/qualification',{channel:'pos',source:body});
+        tab.location.replace(result.url);
+        status.textContent='Sandbox checkout opened. Verify in Stripe settings. No order saved.';
+      }catch(err){tab.close();throw err;}
+      return;
     }
     if (sandbox === 'stripe') {
       await POSStripeSandbox.checkout(body);
@@ -7266,7 +7285,7 @@ async function bindStripeTestSettings(panel) {
     if(pending)pending.hidden=true;
     if(config.onboarding_mode){
       form.hidden=setup.hidden=attemptsPanel.hidden=readersPanel.hidden=sandboxLink.hidden=true;
-      return bindStripeOnboarding(panel,config.onboarding_mode,status);
+      return bindStripeOnboarding(panel,config,status);
     }
     const sandboxNote=panel.querySelector('[data-sandbox-note]');
     if(sandboxNote)sandboxNote.hidden=false;
@@ -7355,78 +7374,135 @@ async function bindStripeTestSettings(panel) {
   try{await refresh()}catch(err){status.textContent=err.message||'Could not load Stripe test settings.';}
 }
 
-async function bindStripeOnboarding(panel,mode,status){
+async function bindStripeOnboarding(panel,config,status){
   const section=panel.querySelector('[data-onboarding]');
   const info=section.querySelector('[data-stripe-info]');
   const dashboard=section.querySelector('a');
+  const details=section.querySelector('dl');
+  const controls=section.querySelector('[data-channel-controls]');
+  const choices=Array.from(controls.querySelectorAll('input'));
+  const list=controls.querySelector('select');
+  const record=controls.querySelector('[data-qualification]');
+  const source=record.querySelector('input');
+  function choose(){
+    record.hidden=!config.managed_uat||list.hidden||list.value==='pos';
+    source.value='';
+    record.querySelector('span').textContent=({website:'Published pickup item SKU',invoice:'Invoice order ID',
+      proposal:'Proposal ID',house:'House account customer ID'})[list.value]||'';
+  }
+  list.onchange=choose;
+  const last=controls.querySelector('[data-evidence]');
   const buttons=Array.from(section.querySelectorAll('button'));
-  const api=action=>jpost('/api/settings/stripe/onboarding',{action});
-  const test=mode==='test';
+  const test=config.onboarding_mode==='test',owner=config.owner!==false;
   section.hidden=false;
-  section.querySelector('h4').textContent=test?'Stripe sandbox':'Connect your Stripe account';
+  section.querySelector('h4').textContent=test?'Connect with Stripe · Sandbox':'Accept payments with Stripe';
   section.querySelector('[data-stripe-purpose]').textContent=test
-    ?'Use a test business only. No customer payments will be collected.'
-    :'Connect the account that should receive payments for this shop. Strata bills separately for software. Connecting does not turn on POS payments.';
-  let working=false;
+    ?'Use a test business and test cards only. Live payments are off.'
+    :'Use your florist account to receive funds directly. Strata bills separately for software. Live checkout remains off.';
+  const label={pos:'POS payments',website:'Website payments',invoice:'Invoice payment links',
+    proposal:'Proposal payment links',house:'House account payments'};
+  let working=false,current=null;
   function show(actions){
-    for(const button of buttons)button.hidden=!actions.includes(button.dataset.action);
+    for(const button of buttons){
+      const action=button.dataset.action;
+      button.hidden=!actions.includes(action)||(!owner&&action!=='status');
+    }
   }
   function render(data){
-    dashboard.hidden=!data.account;
+    current=data;
     const connected=data.stage==='connected';
-    const authorize=section.querySelector('[data-action="authorize"]');
-    authorize.textContent=data.account?'Reconnect same account':'Connect existing Stripe account';
+    const ready=connected&&data.cards&&data.payouts&&data.submitted;
+    const actions=['status'];
+    dashboard.hidden=!data.account||data.stage==='disconnected';
+    details.hidden=!connected;
+    controls.hidden=true;
+    info.textContent=data.account?'Florist account '+data.account:'';
+    section.querySelector('[data-action="authorize"]').textContent=data.account?'Reconnect same account':'Connect with Stripe';
     if(connected){
-      info.textContent='Florist account '+data.account;
       const values=[data.submitted?'Submitted':'Incomplete',data.cards?'Enabled':'Unavailable',data.payouts?'Enabled':'Unavailable'];
-      section.querySelectorAll('dd').forEach((el,i)=>el.textContent=values[i]);
-      const needsSetup=!data.cards||!data.payouts||!data.submitted;
-      show(needsSetup&&data.created?['resume','status']:['status']);
-      status.textContent=needsSetup?'Check Stripe for outstanding requirements or review.':
-        'Stripe has enabled cards and payouts. POS payment processing remains off.';
-    }else{
-      info.textContent='';
-      show(['status']);
-      if(data.stage==='available'){
-        show(['authorize','create','status']);
-        status.textContent='Choose an existing business or create a new US account with Stripe.';
-      }else if(data.stage==='authorizing'){
-        show(['authorize','status']);
-        status.textContent='Finish authorization in Stripe. Starting again invalidates the previous link.';
-      }else if(data.stage==='unverified'){
-        show(['authorize','status']);
-        status.textContent='Could not verify '+data.account+'. Check status or reconnect the same account.';
-      }else{
-        status.textContent='Account creation needs review. Ask Strata to check the original request before continuing.';
+      details.querySelectorAll('dd').forEach((el,i)=>el.textContent=values[i]);
+      if(!ready&&data.created)actions.push('resume');
+      status.textContent=ready?'Connected. Stripe has enabled card payments and payouts. Live checkout remains off.':
+        'Connected. Finish verification in Stripe, then refresh your status.';
+      const pending=['open','review'].includes(data.sandbox?.last?.status);
+      if(!pending)actions.push('disconnect');
+      if(test&&data.sandbox&&owner){
+        controls.hidden=false;
+        for(const choice of choices){
+          choice.checked=data.sandbox.channels.includes(choice.value);
+          choice.disabled=!ready||pending;
+        }
+        list.replaceChildren(...data.sandbox.channels.map(key=>new Option(label[key],key)));
+        list.hidden=!ready||pending||!list.options.length;
+        if(ready&&!pending)actions.push('channels');
+        if(!list.hidden)actions.push('checkout','record');
+        choose();
+        const payment=data.sandbox.last;
+        last.textContent=payment?label[payment.channel]+' · $'+(payment.cents/100).toFixed(2)+' · '+
+          ({open:'Awaiting payment',paid:'Verified test payment',expired:'Expired',review:'Verification pending'})[payment.status]+
+          ' · Reference '+payment.reference:'';
+        if(ready&&payment?.status==='open')actions.push('continue_checkout');
+        if(pending)status.textContent='A test checkout is pending. Refresh to check the original payment before starting another.';
       }
+    }else if(data.stage==='available'){
+      actions.push('authorize','create');
+      if(config.discovery)actions.splice(actions.indexOf('status'),1);
+      status.textContent='Sign in with Stripe to link your existing business, or create a new US account.';
+    }else if(data.stage==='authorizing'){
+      actions.push('authorize');
+      status.textContent='Finish signing in to Stripe. Starting again invalidates the previous link.';
+    }else if(data.stage==='disconnected'||data.stage==='unverified'){
+      actions.push('authorize');
+      status.textContent=data.stage==='disconnected'?'Disconnected. You can reconnect the same business.':
+        'Unable to verify this business. Refresh status before reconnecting the same account.';
+    }else{
+      status.textContent='Account creation needs review. Check the original request with Strata before continuing.';
     }
-    section.querySelector('dl').hidden=!connected;
+    if(!owner)status.textContent+=' Only the shop owner can change this connection.';
+    show(actions);
   }
   async function run(action){
     if(working)return;
+    const body={action};
+    if(action==='disconnect'){
+      if(!current?.account||!window.confirm('Disconnect '+current.account+' from Flower Shop POS? This revokes access for this shop. Your Stripe account stays open.'))return;
+      body.account=current.account;
+    }
+    if(action==='record'){
+      body.channel=list.value;
+      body.source=source.value.trim();
+      if(!body.source){source.focus();return;}
+      delete body.action;
+    }
+    if(action==='channels')body.channels=choices.filter(c=>c.checked).map(c=>c.value);
+    if(action==='checkout'){
+      body.channel=list.value;
+      body.reference=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+    }
     working=true;
     buttons.forEach(b=>b.disabled=true);
     let tab=null;
     try{
-      if(action!=='status'){
+      if(['authorize','create','resume','checkout','continue_checkout','record'].includes(action)){
         tab=window.open('about:blank','_blank');
         if(!tab)throw new Error('Allow a new tab to open Stripe.');
         tab.opener=null;
       }
       status.textContent=tab?'Opening Stripe…':'Checking Stripe…';
-      const data=await api(action);
+      const data=await jpost(action==='record'?'/api/settings/stripe/qualification':'/api/settings/stripe/onboarding',body);
       if(!tab)render(data);
       else{
+        if(!data.url)throw new Error('Refresh the connection before continuing.');
         tab.location.replace(data.url);
-        show(['status']);
-        status.textContent='Complete setup in Stripe, then return here to verify the account.';
+        show(['status']);controls.hidden=true;
+        status.textContent='Complete the steps in Stripe, then return here to check status.';
         window.addEventListener('focus',()=>{
           if(section.isConnected&&!panel.hidden)run('status');
         },{once:true});
       }
     }catch(err){
       if(tab)tab.close();
-      section.querySelector('dl').hidden=true;
+      details.hidden=controls.hidden=true;
       show(['status']);
       status.textContent=err.message||'Check the original connection before continuing.';
     }finally{
@@ -7435,7 +7511,8 @@ async function bindStripeOnboarding(panel,mode,status){
     }
   }
   buttons.forEach(button=>button.onclick=()=>run(button.dataset.action));
-  await run('status');
+  if(config.discovery)render({stage:'available'});
+  else await run('status');
 }
 
 async function bindStripeTestReaders(panel) {
@@ -7949,12 +8026,36 @@ async function renderSettings() {
           <div><dt>Payouts</dt><dd></dd></div>
         </dl>
         <div class="bar">
-          <button type="button" data-action="authorize" hidden>Connect existing Stripe account</button>
+          <button type="button" data-action="authorize" hidden>Connect with Stripe</button>
           <button type="button" data-action="create" class="secondary" hidden>Create new Stripe account</button>
           <button type="button" data-action="resume" hidden>Continue setup</button>
-          <button type="button" data-action="status" class="secondary" hidden>Check status</button>
+          <button type="button" data-action="status" class="secondary" hidden>Refresh status</button>
+          <button type="button" data-action="disconnect" class="secondary" hidden>Disconnect account</button>
           <a href="https://dashboard.stripe.com/" target="_blank" rel="noopener noreferrer" hidden>Open Stripe Dashboard</a>
         </div>
+        <section data-channel-controls hidden>
+          <h4>Sandbox payment channels</h4>
+          <p>Choose which channels to test with a fictional $1 payment. Tests do not change customer balances, create orders or send email.</p>
+          <fieldset>
+            <legend>Enable for testing</legend>
+            <label><input type="checkbox" value="pos"> POS payments</label>
+            <label><input type="checkbox" value="website"> Website payments</label>
+            <label><input type="checkbox" value="invoice"> Invoice payment links</label>
+            <label><input type="checkbox" value="proposal"> Proposal payment links</label>
+            <label><input type="checkbox" value="house"> House account payments</label>
+          </fieldset>
+          <div class="bar">
+            <button type="button" data-action="channels" hidden>Save sandbox settings</button>
+            <select aria-label="Test payment channel" hidden></select>
+            <button type="button" data-action="checkout" hidden>Open $1 test checkout</button>
+            <button type="button" data-action="continue_checkout" hidden>Resume test checkout</button>
+          </div>
+          <div data-qualification hidden>
+            <label><span></span><input maxlength="100" autocomplete="off"></label>
+            <button type="button" data-action="record" hidden>Test checkout for this record</button>
+          </div>
+          <p data-evidence></p>
+        </section>
       </section>
       <section data-connect-pending hidden>
         <h4>Stripe Connect setup</h4>

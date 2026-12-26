@@ -20,6 +20,12 @@
     if(!response.ok||response.redirected)throw Error();
     const data=await response.json();
     if(data.stage!=='connected')throw Error();
+    if(query.has('checkout')){
+      note.textContent=data.sandbox?.last?.reference===query.get('checkout')&&data.sandbox.last.status==='paid'
+        ?'Stripe confirmed the test payment. No order or customer balance was changed.'
+        :'Payment is not confirmed. Return to Shop Settings and refresh status before trying again.';
+      return;
+    }
     note.textContent='Stripe account '+data.account+' connected. '+
       (data.cards?'Stripe has enabled card payments. ':'Stripe still needs information or review. ')+
       'Return to Shop Settings to check the connection. POS processing remains off.';

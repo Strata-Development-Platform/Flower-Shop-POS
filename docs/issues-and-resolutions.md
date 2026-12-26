@@ -100,6 +100,6 @@ Run the Stripe attempt and Connect tests. Verify an authenticated synthetic chec
 
 ### OPS-006 Stripe Connect setup
 
-Earlier releases shipped only the shop client and required a private registration for each installation. The standard distribution now includes the service launcher and supports automatic registration on approved hosts. Verify the [platform and host setup](../connect_service/README.md#standard-install-and-upgrade), including the original shop key, existing standalone settings and the approved HTTPS origin. Keep existing registrations intact.
+Earlier releases shipped only the shop client and required a private registration for each installation. The standard distribution now includes the service launcher. The owner can start enrollment from an approved domain without a shop server configuration file. If the POS cannot verify the address, check the central service, trusted deployment inventory, canonical origin and HTTPS routing before attempting another authorization. Verify the [platform and host setup](../connect_service/README.md#standard-install-and-upgrade), including the original shop key, existing standalone settings and the approved HTTPS origin. Keep existing registrations intact.
 
 The distribution checks exercise clean and sample installs. The onboarding tests exercise first use, restart, identity mismatch and preservation of the same merchant. After deployment the operator should verify the intended environment and account in Shop Settings without creating a duplicate or taking payment.

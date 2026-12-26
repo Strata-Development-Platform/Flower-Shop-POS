@@ -38,4 +38,4 @@ runs:
         test ! -e "$shop/data/stripe-onboarding"
         cd "$shop/app"
         "$shop/.venv/bin/python" -I -c 'import stripe'
-        "$shop/.venv/bin/python" -c 'from connect_service.service import create_app; from connect_service.register import prepare'
+        "$shop/.venv/bin/python" -c 'from connect_service.service import create_app; from connect_service.register import prepare; from connect_service import sandbox; from app import stripe_onboarding, stripe_quotes; assert stripe_onboarding.DEFAULT_MODE == "test"'
