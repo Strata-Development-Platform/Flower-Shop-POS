@@ -14,16 +14,16 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 from PIL import Image
-from fastapi import Request
+from fastapi import BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import storefront_banners, storefront_schedule, storefront_marketing, storefront_themes
+    from . import storefront_banners, storefront_indexnow, storefront_schedule, storefront_marketing, storefront_themes
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
-    import storefront_banners, storefront_schedule, storefront_marketing, storefront_themes
+    import storefront_banners, storefront_indexnow, storefront_schedule, storefront_marketing, storefront_themes
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -807,6 +807,7 @@ def model(db, pos):
             "review_stores": storefront_orders.locations(db, include_hidden=True),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
+            "indexnow_configured": bool(origin and storefront_indexnow.verification_key(pos)),
             "published_origin": json.loads(published)["shop"]["website_url"] if published else "",
             "address_target": origin or shop_origin(db), "verified_origin": origin, **editor_design(db, draft)}
 
@@ -822,16 +823,25 @@ def page_fingerprints(data):
 
     shop = data["shop"]
     common = {key: shop.get(key) for key in ("name", "website_url", "phone", "email", "order_url")}
+    locality = storefront_pages.shop_locality(data)
     products = {row["slug"]: digest(row) for row in data["products"]}
     groups = {row.get("id"): (row["name"], row["slug"]) for row in data["collections"] if row.get("id")}
     for path, (section, row) in storefront_pages.routes(data).items():
         if section == "products":
             dependencies = [products.get(slug) for slug in row.get("addon_products", [])]
             categories = [groups.get(key) for key in row.get("category_ids", [])]
-            yield path, digest([common, products[row["slug"]], dependencies, categories])
+            parts = [common, products[row["slug"]], dependencies, categories]
+            if locality and not (row.get("seo_title") and row.get("seo_description")):
+                parts.append(locality)
+            yield path, digest(parts)
         elif section in ("locations", "areas", "pages"):
             branches = [loc for loc in data["locations"] if section == "areas" and loc.get("delivery_slug") == row["slug"]]
-            yield path, digest([common, row, branches] if branches else [common, row])
+            parts = [common, row]
+            if branches:
+                parts.append(branches)
+            if section == "pages" and locality and not row.get("seo_title"):
+                parts.append(locality)
+            yield path, digest(parts)
         elif section == "policy":
             yield path, digest([common, shop[row], shop.get(row + "_html")])
 
@@ -857,10 +867,11 @@ def record_page_changes(db, live, previous, timestamp):
     db.executemany("INSERT INTO storefront_page_history VALUES (?,?,?)", changes)
 
 
-def save(pos, body, *, operation="save draft"):
+def save(pos, body, *, operation="save draft", background=None):
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         revision, draft, published, published_at = state(db, pos)
+        previous = published if background is not None and live_enabled(db) else None
         if type(body.get("revision")) is not int or body["revision"] != revision:
             raise OutdatedDraft("Someone changed this website. Reload Website settings before saving again.")
         if operation == "publish":
@@ -905,7 +916,12 @@ def save(pos, body, *, operation="save draft"):
             published=excluded.published,published_at=excluded.published_at""",
                    (revision + 1, serialized(draft), published, published_at))
         pos.audit(db, "storefront", 1, operation, revision, revision + 1)
-        return model(db, pos)
+        result = model(db, pos)
+        notify = (background is not None and operation in ("publish", "enable") and published
+                  and previous != published and live_enabled(db) and storefront_indexnow.verification_key(pos))
+    if notify:
+        background.add_task(storefront_indexnow.notify, pos, previous, published)
+    return result
 
 
 def remember_image_size(db, name, payload):
@@ -1076,6 +1092,11 @@ def file_response(pos, route, *, draft=False, query="", host="", width="", demo_
             data = initialize_checkout_addons(json.loads(row["published"]))
             origin = hosted_origin()
             if origin:
+                key = storefront_indexnow.verification_key(pos)
+                if (key and route == f"/{key}.txt" and host == urlsplit(origin).hostname
+                        and data["shop"]["website_url"] == origin):
+                    return Response(key, media_type="text/plain", headers={
+                        "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
                 data["shop"]["website_url"] = origin
                 aliases = {name.strip().lower() for name in os.getenv("POS_STOREFRONT_ALIASES", "").split(",") if name.strip()}
                 if host in aliases and host != urlsplit(origin).hostname:
@@ -1254,10 +1275,10 @@ def install(pos):
         return await action(save, pos, await json_object(request), operation="address")
 
     @app.post(base + "/publish")
-    async def publish_storefront(request: Request):
+    async def publish_storefront(request: Request, background: BackgroundTasks):
         if denied():
             return forbidden()
-        return await action(save, pos, await json_object(request), operation="publish")
+        return await action(save, pos, await json_object(request), operation="publish", background=background)
 
     @app.post(base + "/unpublish")
     async def unpublish_storefront(request: Request):
@@ -1266,10 +1287,10 @@ def install(pos):
         return await action(save, pos, await json_object(request), operation="unpublish")
 
     @app.post(base + "/activation")
-    async def activate_storefront(request: Request):
+    async def activate_storefront(request: Request, background: BackgroundTasks):
         if denied():
             return forbidden()
-        return await action(save, pos, await json_object(request), operation="activation")
+        return await action(save, pos, await json_object(request), operation="activation", background=background)
 
     @app.post(base + "/photos")
     async def upload_storefront_photo(request: Request):

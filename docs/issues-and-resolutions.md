@@ -58,6 +58,7 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 | OPS-001 | A previously assigned private storefront falls back to the default after a clean install | Compare assignment, local folder, approved origin and key | [Theme recovery](#ops-001-private-design-missing-after-upgrade) |
 | OPS-002 | Settings shows the previous build after the service path changes | Identify the PID, working directory and actual listener | [Release selection](#ops-002-previous-build-still-running) |
 | OPS-003 | A restore is blocked by payment history or unresolved activity | Preserve the evidence and reconcile the attempt | [Restore safeguard](#ops-003-records-restore-blocked) |
+| OPS-004 | Multiple storefront tabs show “Shop hours” | Compare the HTML title with the sharing preview while hours are visible | [Storefront titles](#ops-004-storefront-titles-show-shop-hours) |
 
 ### OPS-001 Private design missing after upgrade
 
@@ -80,3 +81,11 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 **Diagnosis.** A category restore can overwrite processor attempts, recovery evidence or reversal history. The POS can reject that replacement intentionally. Save the exact refusal privately and identify the evidence it protects.
 
 **Resolution and verification.** Use [payment review](maintenance.md#payments-and-cleanup). Preserve the current state. Reconcile the original external outcome and choose the correct [recovery path](backup-restore.md#choose-the-recovery-path). A narrower supported correction may suffice. Check payment history and ledger totals afterward. A refusal does not authorize deletion of payment records.
+
+### OPS-004 Storefront titles show Shop hours
+
+**Evidence and scope.** Fourteen sampled pages on one hosted shop had the same browser title despite distinct headings. The shared storefront renderer could affect any theme when weekly hours were displayed. Compare the HTML title and sharing metadata on the homepage, catalog, a product and a delivery page.
+
+**Cause and resolution.** The schedule loop reused the title variable after generating the sharing metadata. Its last hours label was written into the document title. The renderer now keeps the label separate. Search previews and public pages use one metadata generator. Keep approved custom text in the website editor.
+
+**Verification and owner.** The regression in `tests/test_storefront_seo.py` compares titles with hours off and on. After deployment the operator should verify the running build, open the hours panel on a signed-out phone and run the [storefront audit](storefront.md#catalog-discovery-and-search-previews). Check a holiday and a numbered catalog page. Record results and affected URLs privately. If a mismatch remains, verify the worker and public cache before rollback. Avoid publishing a pending draft to diagnose a renderer issue.
