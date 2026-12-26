@@ -6,6 +6,11 @@ docs/backup-restore.md
 docs/maintenance.md
 docs/issues-and-resolutions.md
 docs/web-orders.md
+connect_service/README.md
+connect_service/provider.py
+connect_service/register.py
+connect_service/requirements.txt
+connect_service/service.py
 app/account_documents.py
 app/address_shortcuts.py
 app/address_suggestions.py

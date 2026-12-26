@@ -99,6 +99,8 @@ Open **Administration → Settings**. The panels available depend on staff acces
 
 ## Payments and cleanup
 
+For [Stripe Connect](../connect_service/README.md#standard-install-and-upgrade), verify the approved origin, environment and original merchant ID after each upgrade. Recover the original installation identity before retrying any failed verification.
+
 1. Check provider, mode, merchant, location and register. Review the original attempt, refund or reversal and its ledger linkage. Keep the precise identifiers and amounts in the private case. Never include card data or credentials in an issue.
 2. For an interrupted operation use the appropriate inquiry or **Production payment review**. Check the original merchant and processor disposition. A timeout or missing local ticket does not establish a decline. Avoid another charge, refund, rejection or void until the original outcome is known.
 3. Follow [CardPointe recovery](cardpointe-integration.md#payment-recovery-and-acceptance-checks), [Clover recovery](clover-register.md#payment-recovery-and-rollout) or [Stripe test mode](stripe-integration.md) for the selected environment. Reconcile the ticket, linked attempt, ledger and provider totals after the action. Escalate mismatches with restricted evidence.

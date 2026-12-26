@@ -7262,6 +7262,8 @@ async function bindStripeTestSettings(panel) {
   });
   async function refresh() {
     const config=await jget('/api/settings/stripe/test');
+    const pending=panel.querySelector('[data-connect-pending]');
+    if(pending)pending.hidden=true;
     if(config.onboarding_mode){
       form.hidden=setup.hidden=attemptsPanel.hidden=readersPanel.hidden=sandboxLink.hidden=true;
       return bindStripeOnboarding(panel,config.onboarding_mode,status);
@@ -7270,6 +7272,17 @@ async function bindStripeTestSettings(panel) {
     if(sandboxNote)sandboxNote.hidden=false;
     setup.hidden=!config.connect;
     form.hidden=!!config.connect;
+    if(pending&&!config.connect&&!config.configured&&!config.uat_enabled&&!config.terminal_enabled){
+      pending.hidden=false;
+      form.hidden=sandboxNote.hidden=true;
+      pending.querySelector('button').onclick=()=>{
+        pending.hidden=true;
+        form.hidden=sandboxNote.hidden=false;
+        status.textContent='No Stripe test keys saved.';
+      };
+      status.textContent='Live payments are off.';
+      return;
+    }
     account=config.connected_account;
     if(config.connect){
       shop.textContent=account?'Florist account '+account:'No test florist connected.';
@@ -7942,6 +7955,11 @@ async function renderSettings() {
           <button type="button" data-action="status" class="secondary" hidden>Check status</button>
           <a href="https://dashboard.stripe.com/" target="_blank" rel="noopener noreferrer" hidden>Open Stripe Dashboard</a>
         </div>
+      </section>
+      <section data-connect-pending hidden>
+        <h4>Stripe Connect setup</h4>
+        <p>Ask your POS administrator to enable Stripe Connect for this shop’s web address. Once enabled, you can sign in to Stripe or create an account here.</p>
+        <button type="button" class="secondary">Advanced sandbox settings</button>
       </section>
       <p data-sandbox-note hidden>Sandbox only. Use fictional orders and Stripe test cards. Live payments are off.</p>
       <section data-stripe-connect hidden>

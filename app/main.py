@@ -5041,9 +5041,37 @@ async def cardpointe_admin_guard(request):
         return JSONResponse({"error": "Payment gateway configuration is disabled in demo mode."}, 403)
 
 
-def stripe_onboarding_config(request):
-    return stripe_onboarding.configuration(SECRET_FILE.with_name('stripe-onboarding'),
-                                            str(request.base_url).rstrip('/'))
+def stripe_onboarding_config(request, *, automatic_only=False):
+    if DEMO_MODE or LIVE_DEMO:
+        return None
+    origin = str(request.base_url).rstrip('/')
+    registration = stripe_onboarding.configuration(SECRET_FILE.with_name('stripe-onboarding'), origin)
+    if registration:
+        return None if automatic_only else registration
+    if (os.path.lexists(stripe_test_path()) or os.path.lexists(stripe_test_readers_path())
+            or os.getenv('POS_STRIPE_UAT_SUBMIT') == '1' or os.getenv('POS_STRIPE_UAT_TERMINAL') == '1'):
+        return None
+    config = stripe_onboarding.managed_configuration(origin, SECRET)
+    if not config:
+        return None
+    with closing(get_db()) as db:
+        if db.execute("SELECT 1 FROM meta WHERE k='sample' AND v='1'").fetchone():
+            return None
+    return config
+
+
+@app.get(stripe_onboarding.IDENTITY_PATH)
+def stripe_installation(request: Request):
+    # The central service verifies the bearer against this public digest once, over HTTPS.
+    headers = {'Cache-Control':'no-store', 'X-Robots-Tag':'noindex, nofollow'}
+    try:
+        config = stripe_onboarding_config(request, automatic_only=True)
+        if config:
+            fingerprint = hashlib.sha256(config['token'].encode()).hexdigest()
+            return JSONResponse({'token_sha256':fingerprint}, headers=headers)
+    except (ValueError, OSError):
+        pass
+    return JSONResponse({}, 404, headers=headers)
 
 
 @app.post('/api/settings/stripe/onboarding')

@@ -35,6 +35,11 @@ class CleanPackageTest(unittest.TestCase):
             build(root, release)
             with ZipFile(release) as archive:
                 archive.extractall(unpacked)
+                self.assertEqual({name for name in archive.namelist() if name.startswith("connect_service/")},
+                                 {"connect_service/" + name for name in
+                                  ("provider.py", "register.py", "service.py", "README.md", "requirements.txt")})
+            self.assertIn(next(line for line in (unpacked / "connect_service/requirements.txt").read_text().splitlines()
+                               if line.startswith("stripe==")), (unpacked / "requirements.txt").read_text().splitlines())
             bundled = Path("app/downloads") / FILENAME
             self.assertEqual((unpacked / bundled).read_bytes(), (root / bundled).read_bytes())
             with ZipFile(unpacked / bundled) as connector:

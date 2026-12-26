@@ -72,6 +72,7 @@ test "$(cat "$NEW/app/app/build-revision.txt")" = "$SHA"
 | `app/` | Released source, documentation, `src/` tools, bundled themes and `app/` Python package |
 | `.venv/bin/python` | This release's interpreter and dependencies |
 | `run-pos` | Generated launcher. The standard clean installation binds Uvicorn on loopback port 8000. |
+| `run-stripe-connect` | Clean mode only. Start once per environment on the central operator host using the [Stripe setup guide](../connect_service/README.md#standard-install-and-upgrade). |
 | `data/` | Database, per-installation key, temporary setup password and service files. See [storage inventory](backup-restore.md#storage-inventory). |
 
 3. For a new business, configure the [service and proxy](#service-and-proxy) with access restricted to setup personnel. Use `/setup/network`, username `admin` and the temporary password from `data/initial-password` via the private channel. Choose the intended network access mode, sign in and set the permanent password. Confirm the temporary password file is gone. A returning admin uses their existing account.
@@ -108,6 +109,8 @@ Set the initial link to the verified root before starting the unit. Validate the
 Forward the original host and correct scheme. Have the trusted proxy replace untrusted forwarding headers. Keep the private upstream, data and credentials outside public access. Review body size and timeouts for uploads. Avoid caching POS, operator, preview, cart and checkout traffic. See [HTTPS configuration](clean-install.md#https-and-service-configuration) and [storefront routing](storefront.md#manual-hosting-configuration).
 
 ## Upgrade and cutover
+
+For [managed Stripe onboarding](stripe-integration.md#managed-stripe-onboarding), carry forward the original shop session key, approved origin, optional private registration and host defaults. Confirm the same account and environment under Payment Processing after cutover. Leave the existing payment routing in place.
 
 This sequence supports a fresh `strata-<sha>` installation with SQLite carried forward. Keep a change record with the current root, new root and previous supervisor configuration. If the site uses an external persistent database, check the effective path before every launch. Rehearse on a separate copy.
 

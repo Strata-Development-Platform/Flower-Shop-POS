@@ -8,12 +8,15 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
+from http.client import HTTPSConnection
 from pathlib import Path
+from threading import Lock
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
+from app.stripe_onboarding import IDENTITY_PATH, managed_shop
 from .provider import Provider, VerificationError, require
 
 
@@ -25,10 +28,34 @@ def valid_origin(origin):
     return re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[1-9][0-9]{0,4})?', origin)
 
 
+def installation_digest(origin):
+    # Only an operator-approved address. No client headers, redirects or proxy credentials.
+    managed_shop(origin)
+    with closing(HTTPSConnection(origin.removeprefix('https://'), timeout=5)) as connection:
+        connection.request('GET', IDENTITY_PATH)
+        response = connection.getresponse()
+        require(response.status == 200)
+        raw = response.read(257)
+        require(len(raw) <= 256)
+        result = json.loads(raw)
+        require(set(result) == {'token_sha256'} and re.fullmatch('[0-9a-f]{64}', result['token_sha256']))
+        return result['token_sha256']
+
+
 class Registry:
     def __init__(self, path, config, provider):
         self.path, self.provider = path, provider
-        self.shops = config['shops']
+        self.shops = dict(config.get('shops', {}))
+        self.managed = set()
+        self.last_check = {}
+        self.check_lock = Lock()
+        approved = config.get('managed_origins', [])
+        require(isinstance(approved, list))
+        for origin in approved:
+            shop = managed_shop(origin)
+            require(shop not in self.shops)
+            self.managed.add(shop)
+            self.shops[shop] = {'origin':origin}
         self.mode = config['mode']
         self.service = config['service']
         require(self.mode in ('test', 'live') and valid_origin(self.service))
@@ -39,13 +66,16 @@ class Registry:
                 account TEXT UNIQUE, kind TEXT, creation TEXT UNIQUE,
                 state TEXT UNIQUE, proof TEXT, expires INTEGER,
                 receipt TEXT UNIQUE, candidate TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS managed_bindings(
+                shop TEXT PRIMARY KEY, token_sha256 TEXT UNIQUE NOT NULL)""")
             for shop, row in self.shops.items():
-                origin, token = row['origin'], row['token_sha256']
-                require(re.fullmatch('[a-z0-9_-]{1,80}', shop) and valid_origin(origin)
-                        and origin not in origins and re.fullmatch('[a-f0-9]{64}', token)
-                        and token not in tokens)
+                origin = row['origin']
+                require(re.fullmatch('[a-z0-9_-]{1,80}', shop) and valid_origin(origin) and origin not in origins)
+                if shop not in self.managed:
+                    token = row['token_sha256']
+                    require(re.fullmatch('[a-f0-9]{64}', token) and token not in tokens)
+                    tokens.add(token)
                 origins.add(origin)
-                tokens.add(token)
                 params = (shop, origin, config['platform'], self.mode)
                 db.execute('INSERT OR IGNORE INTO shops(shop,origin,platform,mode) VALUES(?,?,?,?)', params)
                 require(db.execute('SELECT 1 FROM shops WHERE shop=? AND origin=? AND platform=? AND mode=?',
@@ -58,12 +88,35 @@ class Registry:
             db.execute('BEGIN IMMEDIATE')
             yield db
 
+    def verify_installation(self, shop, token):
+        require(re.fullmatch('[a-f0-9]{64}', token))
+        supplied = digest(token)
+        with closing(sqlite3.connect(self.path)) as db:
+            pinned = db.execute('SELECT token_sha256 FROM managed_bindings WHERE shop=?', (shop,)).fetchone()
+        if pinned:
+            require(hmac.compare_digest(supplied, pinned[0]))
+            return
+        # Rate limit first-use checks per approved shop. Never hold a DB lock across HTTPS.
+        with self.check_lock:
+            now = time.monotonic()
+            require(now >= self.last_check.get(shop, 0))
+            self.last_check[shop] = now + 5
+        expected = installation_digest(self.shops[shop]['origin'])
+        require(hmac.compare_digest(supplied, expected))
+        with self.transaction() as db:
+            db.execute('INSERT OR IGNORE INTO managed_bindings VALUES (?,?)', (shop, supplied))
+            pinned = db.execute('SELECT token_sha256 FROM managed_bindings WHERE shop=?', (shop,)).fetchone()
+            require(pinned and hmac.compare_digest(supplied, pinned[0]))
+
     def action(self, shop, token, body):
         registered = self.shops.get(shop)
-        require(registered and hmac.compare_digest(digest(token), registered['token_sha256']))
-        require(set(body) == {'origin','mode','action','proof','receipt'}
+        require(registered and set(body) == {'origin','mode','action','proof','receipt'}
                 and body['mode'] == self.mode and body['origin'] == registered['origin']
                 and re.fullmatch('[0-9a-f]{64}', body['proof']))
+        if shop in self.managed:
+            self.verify_installation(shop, token)
+        else:
+            require(hmac.compare_digest(digest(token), registered['token_sha256']))
         action = body['action']
         with self.transaction() as db:
             row = db.execute('SELECT * FROM shops WHERE shop=?', (shop,)).fetchone()
