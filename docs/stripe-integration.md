@@ -1,8 +1,26 @@
-# Stripe integration: test-mode foundation
+# Stripe onboarding and payment testing
 
 The current integration scope is website and POS credit-card checkout using secure online card entry. The reader work below is deferred and is not required for this release.
 
 Stripe checkout and live processing are not implemented or enabled. Do not use this foundation to collect payments.
+
+## Managed Stripe onboarding
+
+A registered shop administrator uses **Shop Settings → Payment Processing → Stripe** on the exact registered HTTPS origin. The Stripe panel shows which environment is selected. Strata handles credentials. The shop signs in to Stripe in a separate tab.
+
+- **Connect existing Stripe account** opens Stripe authorization. Confirm the correct florist business. Stripe can restrict accounts controlled by another platform. If authorization fails, resolve eligibility with Stripe before considering a new account.
+- **Create new Stripe account** requests one new US merchant with full Stripe Dashboard access. Use this only for a new business that needs an account. Finish verification on Stripe. **Continue setup** retrieves a new single-use link for that merchant.
+- **Check status** reads business submission, card access and payout access separately. Return to the original POS session after authorization. If Stripe requests more information or a review, follow the instructions in **Open Stripe Dashboard**. Verify the account ID when switching between Dashboard accounts.
+
+A connected account does not enable checkout or change payment routing. Processing, automated refunds and webhook reconciliation for these accounts are separate work. The intended funds flow is direct charges to the florist, with Strata software billing separate. Keep the current payment method in place until processing is qualified.
+
+### Operator checklist
+
+Use the central service in the source repository under `connect_service/`. Its [operator guide](https://github.com/Strata-Development-Platform/Flower-Shop-POS/blob/main/connect_service/README.md) covers environment separation, the OAuth callback and the registration command. The shop release contains only the client and return page. If the operator has not registered the shop, the existing test configuration remains available. Do not type the platform key into that form.
+
+Place the private `stripe-onboarding` registration next to the installation's session key, owned by the service user with mode 0600. Never sync this file between shops or include it in POS record exports. Clear outstanding test attempts before transitioning from standalone setup. A missing file means the managed service is disabled. An unreadable or mismatched registration must be fixed by the operator.
+
+If a new account request times out, check status before proceeding. A reserved request requires reconciliation in the platform Dashboard using the original setup reference. Do not start over, clear the registry or switch accounts. For an expired existing-account authorization, use the same shop and restart authorization. An unverified account retains its original identity. Check platform connectivity and permissions before reconnecting that same Stripe account.
 
 ## Local Connect sandbox
 
