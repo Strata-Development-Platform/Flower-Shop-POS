@@ -44,7 +44,7 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import clover_cloud, order_notifications, split_payments, payment_requests
     from . import cardpointe_register, cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
-    from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    from . import stripe_settings, stripe_gateway, stripe_connect, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -102,7 +102,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     import cardpointe
-    import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    import stripe_settings, stripe_gateway, stripe_connect, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
     import proposal_components
@@ -5055,9 +5055,14 @@ async def stripe_test_settings_get(request: Request):
         return denied
     try:
         data=stripe_settings.read(stripe_test_path())
+        stripe_connect.check_origin(data,str(request.base_url).rstrip('/'))
     except (ValueError,OSError):
         return JSONResponse({'error':'Could not read Stripe test settings.'},500)
-    return JSONResponse({'configured':data is not None,'publishable_key':data['publishable_key'] if data else '',
+    managed=bool(data and 'platform_account' in data)
+    return JSONResponse({'configured':bool(data and (not managed or data['connected_account'])),
+                         'connect':managed,'connected_account':data.get('connected_account') if data else None,
+                         'setup_pending':bool(managed and data['setup_reference'] and not data['connected_account']),
+                         'publishable_key':data['publishable_key'] if data and not managed else '',
                          'live_enabled':False,
                          'uat_enabled':request.url.scheme=='https' and os.environ.get('POS_STRIPE_UAT_SUBMIT')=='1'
                              and staff.CURRENT.get().allows('sell'),
@@ -5095,7 +5100,7 @@ async def stripe_test_settings_connection(request: Request):
         try:
             data=stripe_settings.read(stripe_test_path())
             if not data:raise ValueError('Save Stripe test keys first.')
-            stripe_gateway.StripeTestGateway(data['secret_key']).test_connection()
+            stripe_connect.gateway(data,str(request.base_url).rstrip('/')).test_connection()
             return JSONResponse({'ok':True,'charged':False},headers={'Cache-Control':'no-store'})
         except ValueError as exc:
             return JSONResponse({'error':str(exc)},400)
@@ -5111,6 +5116,45 @@ def stripe_uat_guard(request):
         return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
     if not staff.CURRENT.get().allows('sell'):
         return JSONResponse({'error':'Selling permission required.'},403)
+
+
+@app.post('/api/settings/stripe/test/connect')
+async def stripe_connect_setup(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if denied := stripe_uat_guard(request):return denied
+    body=await json_object(request,1024)
+    if not isinstance(body,dict) or set(body)!={'action'} or body['action'] not in ('create','resume','status'):
+        return JSONResponse({'error':'Choose a Stripe sandbox setup action.'},400)
+    def run():
+        path=stripe_test_path()
+        try:
+            with stripe_settings.lock(path):
+                config=stripe_settings.read(path)
+                if body['action']=='create':
+                    with closing(get_db()) as db:
+                        stripe_settings.ensure_key_preserved(db,None,{})
+                    if stripe_test_readers_path().exists():
+                        raise ValueError('Use a fresh local shop without reader assignments.')
+                result=stripe_connect.setup(path,config,str(request.base_url).rstrip('/'),body['action'])
+            return JSONResponse(result,headers={'Cache-Control':'no-store'})
+        except (OSError,ValueError,sqlite3.Error,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Could not verify Stripe setup. Refresh settings and check the original account before continuing.'},
+                                409,headers={'Cache-Control':'no-store'})
+    return await run_in_threadpool(run)
+
+
+@app.get('/stripe-uat/return')
+@app.get('/stripe-uat/refresh')
+async def stripe_connect_return(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if request.url.scheme!='https' or os.environ.get('POS_STRIPE_UAT_SUBMIT')!='1':
+        return JSONResponse({'error':'Stripe sandbox payments are disabled.'},403)
+    message=('This test link expired. Choose Continue setup to get a fresh link.'
+             if request.url.path.endswith('/refresh') else
+             'Choose Check status to verify whether the test florist can accept payments.')
+    return HTMLResponse('<title>Stripe sandbox</title><main><h1>Stripe sandbox</h1>'
+        '<p>Return to Shop Settings → Payment Processing → Stripe in Flower Shop POS.</p>'
+        '<p>'+message+'</p><a href="/pos">Open POS</a></main>',headers={'Cache-Control':'no-store'})
 
 
 @app.get('/stripe-uat')
@@ -5146,12 +5190,16 @@ async def stripe_order_uat_create(request: Request):
             with stripe_settings.lock(stripe_test_path()):
                 config=stripe_settings.read(stripe_test_path())
                 if not config:raise ValueError('Save Stripe test keys first.')
+                client=stripe_connect.gateway(config,str(request.base_url).rstrip('/'))
+                if 'platform_account' in config:
+                    stripe_connect.require_cards(client)
                 with closing(get_rw()) as db:
-                    result=stripe_pos_test.create(db,stripe_gateway.StripeTestGateway(config['secret_key']),
+                    result=stripe_pos_test.create(db,client,
                         preflight=preflight,actor=str(staff.CURRENT.get().id))
             row=result['attempt']
             return JSONResponse({'attempt_id':row['id'],'status':row['status'],
                 'client_secret':result['client_secret'],'publishable_key':config['publishable_key'],
+                'connected_account':config.get('connected_account'),
                 'amount_cents':row['amount_cents'],'order_saved':False},headers={'Cache-Control':'no-store'})
         except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
             return JSONResponse({'error':'Test payment outcome could not be verified. Keep the original reference.'},409,
@@ -5176,6 +5224,16 @@ async def stripe_order_uat_preflight(request: Request):
     except (ValueError,KeyError):
         return JSONResponse({'error':'The amount is not eligible for a Stripe test payment.'},400,
                             headers={'Cache-Control':'no-store'})
+    # Check before the browser stores a pending reference. Creation rechecks under lock.
+    def check_florist():
+        config=stripe_settings.read(stripe_test_path())
+        if config and 'platform_account' in config:
+            stripe_connect.require_cards(stripe_connect.gateway(config,str(request.base_url).rstrip('/')))
+    try:
+        await run_in_threadpool(check_florist)
+    except (ValueError,OSError,stripe_gateway.StripeUncertain):
+        return JSONResponse({'error':'Check the florist account and card access in Stripe settings first.'},
+                            409,headers={'Cache-Control':'no-store'})
     return JSONResponse({'amount_cents':result['amount_cents'],'order_saved':False},headers={'Cache-Control':'no-store'})
 
 
@@ -5205,7 +5263,7 @@ async def stripe_uat_reconcile(request: Request,attempt_id: str):
                 with closing(get_rw()) as db:
                     row=gateway_attempts.get(db,attempt_id)
                     if row['actor']!=str(staff.CURRENT.get().id):raise LookupError
-                    row=stripe_test_attempts.reconcile(db,stripe_gateway.StripeTestGateway(config['secret_key']),attempt_id)
+                    row=stripe_test_attempts.reconcile(db,stripe_connect.gateway(config,str(request.base_url).rstrip('/')),attempt_id)
             return JSONResponse({'attempt_id':row['id'],'status':row['status'],'order_saved':False},headers={'Cache-Control':'no-store'})
         except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
             return JSONResponse({'error':'Test payment could not be verified. Keep the original reference.'},409,
@@ -5226,7 +5284,7 @@ async def stripe_uat_cancel(request: Request,attempt_id: str):
                 config=stripe_settings.read(stripe_test_path())
                 if not config:raise ValueError('Stripe test configuration unavailable.')
                 with closing(get_rw()) as db:
-                    row=stripe_test_attempts.cancel(db,stripe_gateway.StripeTestGateway(config['secret_key']),
+                    row=stripe_test_attempts.cancel(db,stripe_connect.gateway(config,str(request.base_url).rstrip('/')),
                         attempt_id,str(staff.CURRENT.get().id))
             return JSONResponse({'attempt_id':row['id'],'status':row['status'],'order_saved':False},headers={'Cache-Control':'no-store'})
         except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
@@ -5257,10 +5315,10 @@ async def stripe_test_readers_get(request: Request):
         return JSONResponse({'error':'Could not read Stripe test reader settings.'},500)
 
 
-def stripe_reader_discovery():
+def stripe_reader_discovery(request):
     config=stripe_settings.read(stripe_test_path())
     if not config:raise ValueError('Save Stripe test keys first.')
-    gateway=stripe_gateway.StripeTestGateway(config['secret_key'])
+    gateway=stripe_connect.gateway(config,str(request.base_url).rstrip('/'))
     account=gateway.account_id()
     return account,gateway.list_readers()
 
@@ -5270,7 +5328,7 @@ async def stripe_test_readers_discover(request: Request):
     if denied := await stripe_terminal_guard(request,mutation=True):return denied
     def discover():
         try:
-            with stripe_settings.lock(stripe_test_path()):account,result=stripe_reader_discovery()
+            with stripe_settings.lock(stripe_test_path()):account,result=stripe_reader_discovery(request)
             return JSONResponse({'account_id':account,**result},headers={'Cache-Control':'no-store'})
         except (ValueError,OSError,stripe_gateway.StripeUncertain):
             return JSONResponse({'error':'Could not verify Stripe test readers.'},409)
@@ -5285,7 +5343,7 @@ async def stripe_test_readers_save(request: Request):
         try:
             choice=stripe_terminal_config.validate(body)
             with stripe_settings.lock(stripe_test_path()):
-                account,found=stripe_reader_discovery()
+                account,found=stripe_reader_discovery(request)
                 if account!=choice['account_id']:raise ValueError('The Stripe test account changed.')
                 available={reader['id'] for reader in found['readers'] if reader['supported']}
                 if not set(choice['registers'].values()).issubset(available):

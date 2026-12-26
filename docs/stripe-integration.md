@@ -4,6 +4,27 @@ The current integration scope is website and POS credit-card checkout using secu
 
 Stripe checkout and live processing are not implemented or enabled. Do not use this foundation to collect payments.
 
+## Local Connect sandbox
+
+Use one fictional US florist per fresh, operator-controlled installation on HTTPS localhost. This mode is for development only. Keep platform credentials out of hosted customer shops, distributed builds and self-hosted deployments. Never enter a platform key in the standalone settings form.
+
+1. Select the intended Stripe sandbox and confirm Connect is enabled. Use its platform account ID, matching test publishable key and a restricted sandbox key. The key needs platform account and balance reads, merchant creation and account links, and connected-account access to read account and balance and create, read and cancel PaymentIntents. Reader discovery needs separate access. Only grant the operations under test.
+2. Use an empty local shop database and a private directory outside the checkout with permissions 0700. Set `POS_SECRET` to the absolute session key **file path** inside it. Set `POS_STRIPE_UAT_SUBMIT=1` only for this local shop. Run the following in a private terminal from the directory containing the app package, substituting the actual localhost origin and sandbox platform ID.
+
+   ```sh
+   python -m app.stripe_connect --origin https://localhost:8443 --platform acct_SANDBOX_ID
+   ```
+
+   For an existing **already connected** test florist with full Dashboard access, append `--florist acct_TEST_FLORIST_ID`. Confirm this merchant belongs to the local test shop. The operator enters the two keys at hidden prompts. Never put them in arguments, chat, logs or Git. The command checks the platform secret and account ID and refuses an existing configuration. It cannot verify the publishable key pairing. Keep the private `stripe-test-config` file (0600) alongside the session key. Preserve it separately from POS records and never copy it between shops.
+3. Start the local POS with that same environment. Sign in as an administrator with selling permission. Under Shop Settings → Payment Processing → Stripe, choose **Set up test florist** once for a new sandbox merchant. **Continue setup** requests a new link for the same account. Complete Stripe-hosted onboarding with test information only. Never share or store the single-use URL. After returning, choose **Check status**. The return page itself does not verify completion. Confirm the account ID, card access and payout readiness separately. Use the full Stripe Dashboard for account management and select the matching sandbox merchant.
+4. Test a synthetic order using the POS sandbox button. Check the original payment in the POS and on the florist account in Stripe. Verify one direct test payment, the expected amount, no platform fee, no Strata payment and no POS sale or ledger posting. Exercise declines, cancellation and interrupted requests. Never repeat an uncertain payment. Disable the sandbox flag after testing.
+
+If creation is interrupted, the private file retains the setup reference. Check Stripe for the original `pos_setup` metadata and reconcile the account ID before resuming. Keep the file and reference. Do not clear them or create a replacement. If an account exists but the link failed, resume the same account. Stop if the platform, merchant or environment differs from what you expected.
+
+This sandbox uses Accounts v2, full Dashboard access and direct card payments. Software billing is separate. Production onboarding, linking an independent existing Stripe business, webhook recovery, refunds, and live posting are outside this test path. See [account creation](https://docs.stripe.com/connect/saas/tasks/create), [hosted onboarding](https://docs.stripe.com/connect/saas/tasks/onboard) and [connected account authentication](https://docs.stripe.com/connect/authentication).
+
+## Standalone sandbox
+
 Administrators can save a Stripe test publishable key and a test secret or restricted key in Settings → Payment Processing → Stripe. Live keys are rejected. The test secret is kept in a deployment-local file with mode 0600 and is not returned to the browser or included in POS records backups. Protect and back it up separately. The connection check queries the Stripe test balance and makes no payment; a restricted key must have the necessary permission. The check verifies the secret key, not whether the publishable key belongs to the same account.
 
 On an isolated HTTPS test installation, setting `POS_STRIPE_UAT_SUBMIT=1` enables the administrator-only Stripe sandbox tool. In Payment Processing → Stripe, save the test keys and open the sandbox page. Supply a synthetic checkout as JSON; the tool validates it, opens a Stripe-hosted card field, and submits only a Stripe test card. It never creates a POS order or ledger entry. No test funds are sent unless the administrator confirms in the Stripe card field. The page uses a narrowly scoped content security policy for Stripe.js; verify that policy and the full flow in a real browser against Stripe test mode before use.

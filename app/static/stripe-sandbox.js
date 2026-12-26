@@ -47,7 +47,11 @@
       row.attempt=result.attempt_id;save(row);
       if(!result.client_secret||!result.publishable_key)throw new Error('Keep the original reference and check the test.');
       if(typeof root.Stripe!=='function')throw new Error('Stripe test card entry could not load. Keep the reference.');
-      stripe=root.Stripe(result.publishable_key);card=stripe.elements().create('card');
+      if(result.connected_account!=null && (typeof result.connected_account!=='string' ||
+          !/^acct_[A-Za-z0-9]{8,128}$/.test(result.connected_account)))throw new Error('Check the florist account before continuing.');
+      stripe=result.connected_account?root.Stripe(result.publishable_key,{stripeAccount:result.connected_account})
+        :root.Stripe(result.publishable_key);
+      card=stripe.elements().create('card');
       card.mount('#stripe-card');clientSecret=result.client_secret;ownAttempt=row.attempt;
       input.value='';input.disabled=true;confirm.disabled=false;
       status.textContent='Test amount: $'+(result.amount_cents/100).toFixed(2)+'. Enter a Stripe test card.';

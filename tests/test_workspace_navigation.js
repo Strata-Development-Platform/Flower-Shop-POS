@@ -35,18 +35,29 @@ test("payment provider settings display only the saved selection and recover fro
   assert.equal(status.textContent,"Save failed");
 });
 
+function standaloneStripePanel(form, attemptsPanel, status) {
+  const connect = {hidden:false, querySelector:()=>({})};
+  const controls = new Map([
+    ["form",form], ['[role="status"]',status], ['[data-stripe-attempts]',attemptsPanel],
+    ['[data-stripe-connect]',connect], ['[data-stripe-uat-link]',{}], ['[data-stripe-readers]',{}],
+  ]);
+  return {querySelector:selector=>controls.get(selector)};
+}
+
 test("Stripe settings save test keys without showing the saved secret", async () => {
   const {context}=loadApp();
   const fields={publishable_key:{value:""},secret_key:{value:""}};
   const submit={disabled:false},testButton={disabled:true};
   const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
   const status={textContent:""},attemptsPanel={hidden:true,querySelector:()=>({})};
-  const panel={querySelector:s=>s==="form"?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
+  const panel=standaloneStripePanel(form,attemptsPanel,status);
   const writes=[];
   context.jget=async()=>({configured:true,publishable_key:"pk_test_12345678",live_enabled:false});
   context.jpost=async(url,body,method)=>{writes.push({url,body,method});return {ok:true}};
   context.FormData=function(){return Object.entries(fields).map(([key,field])=>[key,field.value]);};
   await context.bindStripeTestSettings(panel);
+  assert.equal(panel.querySelector('[data-stripe-connect]').hidden,true);
+  assert.equal(form.hidden,false);
   assert.equal(fields.publishable_key.value,"pk_test_12345678");
   assert.equal(fields.secret_key.value,"");
   fields.secret_key.value="sk_test_12345678";
@@ -64,7 +75,7 @@ test("Stripe test attempts show only operator references and allow review withou
   const status={textContent:""},note={textContent:""},reload={},children=[];
   const list={replaceChildren(){children.length=0},append(item){children.push(item)}};
   const attemptsPanel={hidden:true,querySelector:s=>s==='[data-attempt-list]'?list:s==='[data-refresh-attempts]'?reload:note};
-  const panel={querySelector:s=>s==='form'?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
+  const panel=standaloneStripePanel(form,attemptsPanel,status);
   context.document.createElement=()=>({children:[],append(...nodes){this.children.push(...nodes)}});
   context.jget=async url=>url.endsWith('/attempts')?{attempts:[{id:'attempt1',checkout_key:'TEST-REF',amount_cents:1200,status:'uncertain'}]}:
     {configured:true,publishable_key:'pk_test_12345678',uat_enabled:true};

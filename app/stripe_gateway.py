@@ -21,16 +21,24 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class StripeTestGateway:
     """Explicitly test-only transport; does not expose PAN or confirm payments."""
-    def __init__(self, secret_key, *, timeout=30):
+    def __init__(self, secret_key, *, timeout=30, connected_account=None):
         if not isinstance(secret_key,str) or not re.fullmatch(r'(?:sk|rk)_test_[A-Za-z0-9]{8,200}',secret_key):
             raise ValueError('A Stripe test secret key is required.')
+        if connected_account is not None and (not isinstance(connected_account,str)
+                or not re.fullmatch(r'acct_[A-Za-z0-9]{8,128}',connected_account)):
+            raise ValueError('Invalid connected account.')
+        self.connected_account=connected_account
         self._secret=secret_key
         self._opener=build_opener(_NoRedirect())
         self.timeout=timeout
 
-    def _request(self, path, *, data=None, idempotency_key=None):
+    def _request(self, path, *, data=None, idempotency_key=None, v2=False):
         headers={'Authorization':'Bearer '+self._secret,'Accept':'application/json',
-                 'Stripe-Version':'2026-11-18.endive'}
+                 'Stripe-Version':'2026-12-16.endive'}
+        if self.connected_account:
+            if v2:
+                raise ValueError('Account setup requires platform authentication.')
+            headers['Stripe-Account']=self.connected_account
         if idempotency_key is not None:
             if not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',idempotency_key):
                 raise ValueError('Invalid request reference.')
@@ -38,7 +46,11 @@ class StripeTestGateway:
         body=None if data is None else urlencode(data).encode('ascii')
         if body is not None:
             headers['Content-Type']='application/x-www-form-urlencoded'
-        req=Request('https://api.stripe.com/v1/'+path,data=body,headers=headers,method='GET' if body is None else 'POST')
+        if v2:
+            body=json.dumps(data).encode('utf-8')
+            headers['Content-Type']='application/json'
+        base='https://api.stripe.com/v2/' if v2 else 'https://api.stripe.com/v1/'
+        req=Request(base+path,data=body,headers=headers,method='GET' if body is None else 'POST')
         try:
             with self._opener.open(req,timeout=self.timeout) as response:
                 raw=response.read(1048577)
@@ -152,12 +164,17 @@ class StripeTestGateway:
             raise StripeUncertain('Stripe test connection could not be verified.')
         return True
 
-    def account_id(self):
+    def verified_account(self):
         result=self._request('account')
         account=result.get('id')
         if result.get('object')!='account' or not isinstance(account,str) or not re.fullmatch(r'acct_[A-Za-z0-9]{8,128}',account):
             raise StripeUncertain('Stripe test account could not be verified.')
-        return account
+        if self.connected_account and account!=self.connected_account:
+            raise StripeUncertain('Stripe returned a different florist account.')
+        return result
+
+    def account_id(self):
+        return self.verified_account()['id']
 
     def list_readers(self):
         """Return non-sensitive, test-mode readers; never initiate a reader action."""

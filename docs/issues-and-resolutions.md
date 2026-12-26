@@ -59,6 +59,7 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 | OPS-002 | Settings shows the previous build after the service path changes | Identify the PID, working directory and actual listener | [Release selection](#ops-002-previous-build-still-running) |
 | OPS-003 | A restore is blocked by payment history or unresolved activity | Preserve the evidence and reconcile the attempt | [Restore safeguard](#ops-003-records-restore-blocked) |
 | OPS-004 | Multiple storefront tabs show “Shop hours” | Compare the HTML title with the sharing preview while hours are visible | [Storefront titles](#ops-004-storefront-titles-show-shop-hours) |
+| OPS-005 | A synthetic POS order is rejected as containing card credentials before Stripe test entry opens | Check for a top-level credit card tender and any actual credential fields | [Stripe sandbox](stripe-integration.md#local-connect-sandbox) |
 
 ### OPS-001 Private design missing after upgrade
 
@@ -89,3 +90,9 @@ Keep this index searchable. For a new recurring issue add one row and a short en
 **Cause and resolution.** The schedule loop reused the title variable after generating the sharing metadata. Its last hours label was written into the document title. The renderer now keeps the label separate. Search previews and public pages use one metadata generator. Keep approved custom text in the website editor.
 
 **Verification and owner.** The regression in `tests/test_storefront_seo.py` compares titles with hours off and on. After deployment the operator should verify the running build, open the hours panel on a signed-out phone and run the [storefront audit](storefront.md#catalog-discovery-and-search-previews). Check a holiday and a numbered catalog page. Record results and affected URLs privately. If a mismatch remains, verify the worker and public cache before rollback. Avoid publishing a pending draft to diagnose a renderer issue.
+
+### OPS-005 Stripe sandbox refuses the POS credit card tender
+
+The Take Order form sends the selected tender in `payment_method`. A local test shop reproduced a 400 response before card entry because the sandbox rejected every field with that name. The validator now allows only the exact top-level POS value `credit_card`. All Stripe payment-method IDs, nested credentials and raw card fields remain prohibited.
+
+Run the Stripe attempt and Connect tests. Verify an authenticated synthetic checkout from quote through payment verification without creating an order or ledger entry. The operator should verify the direct charge in the correct test merchant's Dashboard before real-world rollout.
