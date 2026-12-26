@@ -5134,7 +5134,12 @@ async def stripe_qualification(request: Request):
         result = await run_in_threadpool(stripe_onboarding.send,config,'checkout',None,
                                          request.cookies.get(COOKIE),SECRET,quote)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
-    except (ValueError,OSError,sqlite3.Error,LookupError,TypeError,AttributeError):
+    except ValueError as exc:
+        message = str(exc).strip()
+        return JSONResponse({'error':message[:300] if message
+                             else 'Check the test record, enabled channel and previous checkout in Stripe settings.'},
+                            409,headers={'Cache-Control':'no-store'})
+    except (OSError,sqlite3.Error,LookupError,TypeError,AttributeError):
         return JSONResponse({'error':'Check the test record, enabled channel and previous checkout in Stripe settings.'},
                             409,headers={'Cache-Control':'no-store'})
 
@@ -5180,7 +5185,12 @@ async def stripe_shop_onboarding(request: Request):
         result=await run_in_threadpool(stripe_onboarding.send,config,action,body.get('receipt'),
                                        request.cookies.get(COOKIE),SECRET,options)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
-    except (ValueError,OSError,sqlite3.Error):
+    except ValueError as exc:
+        message = str(exc).strip()
+        return JSONResponse({'error':message[:300] if message
+                             else 'Unable to verify Stripe. Check the existing connection before continuing.'},
+                            409,headers={'Cache-Control':'no-store'})
+    except (OSError,sqlite3.Error):
         return JSONResponse({'error':'Unable to verify Stripe. Check the existing connection before continuing.'},
                             409,headers={'Cache-Control':'no-store'})
 

@@ -9,6 +9,12 @@ class VerificationError(Exception):
     pass
 
 
+class CreateRejected(Exception):
+    """Stripe definitively rejected account creation: nothing was created."""
+    def __init__(self, detail):
+        self.detail = detail
+
+
 def require(condition):
     if not condition:
         raise VerificationError()
@@ -51,13 +57,21 @@ class Provider:
         require(result.get('stripe_user_id') == account)
 
     def create(self, reference):
-        result = self.client.v2.core.accounts.create({
-            'dashboard': 'full', 'identity': {'country': 'us'},
-            'configuration': {'merchant': {'capabilities': {'card_payments': {'requested': True}}}},
-            'defaults': {'currency': 'usd', 'responsibilities': {
-                'fees_collector': 'stripe', 'losses_collector': 'stripe'}},
-            'metadata': {'pos_setup': reference},
-        }, options={'idempotency_key': 'florist_' + reference}).to_dict()
+        try:
+            result = self.client.v2.core.accounts.create({
+                'dashboard': 'full', 'identity': {'country': 'us'},
+                'configuration': {'merchant': {'capabilities': {'card_payments': {'requested': True}}}},
+                'defaults': {'currency': 'usd', 'responsibilities': {
+                    'fees_collector': 'stripe', 'losses_collector': 'stripe'}},
+                'metadata': {'pos_setup': reference},
+            }, options={'idempotency_key': 'florist_' + reference}).to_dict()
+        except stripe.error.StripeError as exc:
+            status = getattr(exc, 'http_status', None)
+            err = getattr(exc, 'stripe_error', None) or {}
+            if isinstance(status, int) and status < 500 and status not in (408, 409, 425):
+                raise CreateRejected({'type': err.get('type'), 'code': err.get('code'),
+                                      'param': err.get('param'), 'http_status': status}) from None
+            raise
         require(result.get('object') == 'v2.core.account' and result.get('livemode') is self.live
                 and result.get('dashboard') == 'full'
                 and (result.get('metadata') or {}).get('pos_setup') == reference)

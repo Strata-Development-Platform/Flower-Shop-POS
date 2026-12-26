@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,7 +20,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.stripe_onboarding import IDENTITY_PATH, managed_shop
 from . import sandbox
-from .provider import Provider, VerificationError, require
+from .provider import CreateRejected, Provider, VerificationError, require
+
+log = logging.getLogger('strata.connect')
 
 
 def digest(value):
@@ -208,15 +211,32 @@ class Registry:
             return {'stage':'disconnected','account':account}
         # Never hold the write lock during Stripe requests. Keep ambiguous creations reserved.
         if action == 'create':
-            account = self.provider.create(reference)
+            try:
+                account = self.provider.create(reference)
+            except CreateRejected as rejected:
+                with self.transaction() as db:
+                    released = db.execute(
+                        'UPDATE shops SET creation=NULL WHERE shop=? AND creation=? AND account IS NULL',
+                        (shop, reference)).rowcount
+                log.warning('creation rejected shop=%s reference=%s released=%s detail=%s',
+                            shop, reference, released, rejected.detail)
+                raise VerificationError('Stripe rejected the account creation (HTTP %s). '
+                                        'The reservation was released; open Shop Settings and try again.'
+                                        % rejected.detail.get('http_status')) from None
+            except Exception:
+                log.warning('creation outcome uncertain shop=%s reference=%s; reservation kept',
+                            shop, reference)
+                raise
             with self.transaction() as db:
                 require(db.execute("UPDATE shops SET account=? WHERE shop=? AND creation=? AND account IS NULL",
                                    (account, shop, reference)).rowcount == 1)
+            log.info('creation completed shop=%s account=%s reference=%s', shop, account, reference)
         if action in ('create','resume'):
             return {'url': self.provider.onboard(account, registered['origin'])}
         try:
             status = self.provider.status(account)
-        except Exception:
+        except Exception as exc:
+            log.warning('status check failed account=%s error=%s', account, type(exc).__name__)
             # Preserve identity on revocation or outage. Only the same account can reconnect.
             return {'stage': 'unverified', 'account': account}
         result = {'stage': 'connected', 'created': row['kind'] == 'new', **status}
@@ -288,7 +308,8 @@ def application(config, path, provider):
             await run_in_threadpool(sandbox.webhook,registry,await request.body(),
                                     request.headers.get('stripe-signature',''))
             return JSONResponse({'received':True})
-        except Exception:
+        except Exception as exc:
+            log.warning('webhook rejected error=%s', type(exc).__name__)
             return JSONResponse({'error':'Unable to verify event.'},400)
 
     @app.post('/v1/discover')
@@ -301,20 +322,23 @@ def application(config, path, provider):
             _, automatic = await run_in_threadpool(registry.resolve, shop, body['origin'])
             require(automatic)
             return JSONResponse(dict(body, service=registry.service, shop=shop))
-        except Exception:
+        except Exception as exc:
+            log.info('discover rejected error=%s', type(exc).__name__)
             return JSONResponse({'error':'Shop unavailable.'}, 403)
 
     @app.post('/v1/onboarding')
     async def action(request: Request):
+        shop = request.headers.get('x-shop', '')
         try:
             auth = request.headers.get('authorization','')
             require(auth.startswith('Bearer ') and 'origin' not in request.headers)
             require(0 < int(request.headers.get('content-length',0)) <= 2048)
-            result = await run_in_threadpool(registry.action, request.headers.get('x-shop',''),
-                                             auth[7:], await request.json())
+            result = await run_in_threadpool(registry.action, shop, auth[7:], await request.json())
             return JSONResponse({'mode':registry.mode, **result})
-        except Exception:
-            return JSONResponse({'error':'Unable to verify onboarding. Check the original setup.'}, 409)
+        except Exception as exc:
+            log.warning('onboarding failed shop=%s error=%s', shop or '?', type(exc).__name__)
+            message = str(exc) if isinstance(exc, VerificationError) else ''
+            return JSONResponse({'error': (message or 'Unable to verify onboarding. Check the original setup.')[:300]}, 409)
 
     @app.get('/oauth/callback')
     def oauth_callback(request: Request):
@@ -323,7 +347,8 @@ def application(config, path, provider):
             require(len(query.getlist('state')) == 1 and len(query.getlist('code')) <= 1)
             target = registry.callback(query['state'], query.get('code'), 'error' in query)
             return RedirectResponse(target, 303)
-        except Exception:
+        except Exception as exc:
+            log.warning('oauth callback rejected error=%s', type(exc).__name__)
             return PlainTextResponse('Unable to verify authorization. Return to the original shop and check Stripe status.', 409)
 
     return app
@@ -341,4 +366,11 @@ def create_app():
     # Do not log Stripe error bodies or token exchange data, even in debug mode.
     import logging
     logging.getLogger('stripe').disabled = True
+    connect = logging.getLogger('strata.connect')
+    if not connect.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter('connect %(levelname)s %(message)s'))
+        connect.addHandler(handler)
+    connect.setLevel(logging.INFO)
+    connect.propagate = False
     return application(config, folder/'connections.sqlite', Provider(config))

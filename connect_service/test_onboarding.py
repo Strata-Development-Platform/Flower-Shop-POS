@@ -34,6 +34,7 @@ class Transport(stripe.HTTPClient):
     merchant = ACCOUNT
     live = False
     lost = False
+    rejected = False
     active = True
     payouts = False
     scope = 'read_write'
@@ -87,6 +88,10 @@ class Transport(stripe.HTTPClient):
             assert headers['Idempotency-Key']=='florist_'+body['metadata']['pos_setup']
             if self.lost:
                 raise TimeoutError()
+            if self.rejected:
+                return json.dumps({'error':{'type':'invalid_request_error','code':'country_invalid',
+                    'param':'identity.country','message':'Unrecognized country.'}}), 400, \
+                    {'Content-Type':'application/json','Request-Id':'req_fixture'}
             data = {'id':ACCOUNT,'object':'v2.core.account','dashboard':'full',
                     'metadata':body['metadata'],'livemode':self.live}
         elif path == '/v2/core/account_links':
@@ -198,6 +203,57 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.call('create').status_code,409)
         self.assertEqual(self.call('authorize').status_code,409)
         self.assertEqual(self.http.requests.count('/v2/core/accounts'),1)
+
+    def test_rejected_creation_releases_reservation_and_allows_retry(self):
+        self.http.rejected = True
+        with self.assertLogs('strata.connect', level='INFO') as logs:
+            result = self.call('create')
+        self.assertEqual(result.status_code,409)
+        self.assertIn('reservation was released', result.json()['error'])
+        self.assertIn('HTTP 400', result.json()['error'])
+        self.assertTrue(any('creation rejected' in line and 'released=1' in line for line in logs.output))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            row = db.execute('SELECT creation, account, kind FROM shops WHERE shop=?', ('one',)).fetchone()
+        self.assertEqual(row, (None, None, 'new'))
+        self.http.rejected = False
+        self.assertEqual(self.call('create').status_code, 200)
+        self.assertEqual(self.http.requests.count('/v2/core/accounts'), 2)
+        self.assertEqual(self.call('status').json()['stage'], 'connected')
+
+    def test_ambiguous_creation_keeps_reservation_and_logs(self):
+        with self.assertLogs('strata.connect', level='INFO') as logs:
+            self.http.lost = True
+            self.assertEqual(self.call('create').status_code, 409)
+        self.assertTrue(any('outcome uncertain' in line for line in logs.output))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            row = db.execute('SELECT creation, account FROM shops WHERE shop=?', ('one',)).fetchone()
+        self.assertIsNotNone(row[0])
+        self.assertIsNone(row[1])
+
+    def test_webhook_receipt_and_rejection_are_logged(self):
+        self.start_sandbox()
+        options = {'channel': 'invoice', 'cents': 100, 'quote': 'e' * 64}
+        self.assertEqual(self.call('checkout', options=options).status_code, 200)
+        with self.assertLogs('strata.connect', level='INFO') as logs:
+            self.assertEqual(self.webhook(valid=False).status_code, 400)
+            self.assertEqual(self.webhook().status_code, 200)
+        self.assertTrue(any('webhook rejected' in line for line in logs.output))
+        self.assertTrue(any('webhook processed' in line and 'status=paid' in line for line in logs.output))
+
+    def test_service_error_body_is_surfaced_by_shop_client(self):
+        from app import stripe_onboarding as client
+        setup = {'service': SERVICE, 'shop': 'one', 'origin': SHOP, 'mode': 'test', 'token': self.token}
+        detail = 'Stripe rejected the account creation (HTTP 400). The reservation was released.'
+        def opener(*args, **kwargs):
+            class Opener:
+                def open(self, request, timeout):
+                    raise HTTPError(request.full_url, 409, 'Conflict', {},
+                                    io.BytesIO(json.dumps({'error': detail}).encode()))
+            return Opener()
+        with patch.object(client, 'build_opener', opener):
+            with self.assertRaises(ValueError) as caught:
+                client.send(setup, 'create', None, 'session', secrets.token_bytes(32))
+        self.assertEqual(str(caught.exception), detail)
 
     def test_live_requires_operator_opt_in_and_matching_keys(self):
         path=self.root/'operator'

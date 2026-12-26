@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
@@ -176,6 +176,15 @@ def send(config, action, receipt, session, secret, options=None):
     try:
         with build_opener(NoRedirect()).open(request, timeout=35) as response:
             raw = response.read(8193)
+    except HTTPError as exc:
+        detail = ''
+        try:
+            body = json.loads(exc.read(8193))
+            if isinstance(body, dict) and isinstance(body.get('error'), str):
+                detail = body['error']
+        except Exception:
+            pass
+        raise ValueError((detail or 'Could not confirm the current connection.')[:300]) from None
     except (URLError, OSError):
         raise ValueError('Could not confirm the current connection.') from None
     if len(raw)>8192:
