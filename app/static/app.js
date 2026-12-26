@@ -7262,6 +7262,12 @@ async function bindStripeTestSettings(panel) {
   });
   async function refresh() {
     const config=await jget('/api/settings/stripe/test');
+    if(config.onboarding_mode){
+      form.hidden=setup.hidden=attemptsPanel.hidden=readersPanel.hidden=sandboxLink.hidden=true;
+      return bindStripeOnboarding(panel,config.onboarding_mode,status);
+    }
+    const sandboxNote=panel.querySelector('[data-sandbox-note]');
+    if(sandboxNote)sandboxNote.hidden=false;
     setup.hidden=!config.connect;
     form.hidden=!!config.connect;
     account=config.connected_account;
@@ -7334,6 +7340,89 @@ async function bindStripeTestSettings(panel) {
     finally{test.disabled=false;}
   };
   try{await refresh()}catch(err){status.textContent=err.message||'Could not load Stripe test settings.';}
+}
+
+async function bindStripeOnboarding(panel,mode,status){
+  const section=panel.querySelector('[data-onboarding]');
+  const info=section.querySelector('[data-stripe-info]');
+  const dashboard=section.querySelector('a');
+  const buttons=Array.from(section.querySelectorAll('button'));
+  const api=action=>jpost('/api/settings/stripe/onboarding',{action});
+  const test=mode==='test';
+  section.hidden=false;
+  section.querySelector('h4').textContent=test?'Stripe sandbox':'Connect your Stripe account';
+  section.querySelector('[data-stripe-purpose]').textContent=test
+    ?'Use a test business only. No customer payments will be collected.'
+    :'Connect the account that should receive payments for this shop. Strata bills separately for software. Connecting does not turn on POS payments.';
+  let working=false;
+  function show(actions){
+    for(const button of buttons)button.hidden=!actions.includes(button.dataset.action);
+  }
+  function render(data){
+    dashboard.hidden=!data.account;
+    const connected=data.stage==='connected';
+    const authorize=section.querySelector('[data-action="authorize"]');
+    authorize.textContent=data.account?'Reconnect same account':'Connect existing Stripe account';
+    if(connected){
+      info.textContent='Florist account '+data.account;
+      const values=[data.submitted?'Submitted':'Incomplete',data.cards?'Enabled':'Unavailable',data.payouts?'Enabled':'Unavailable'];
+      section.querySelectorAll('dd').forEach((el,i)=>el.textContent=values[i]);
+      const needsSetup=!data.cards||!data.payouts||!data.submitted;
+      show(needsSetup&&data.created?['resume','status']:['status']);
+      status.textContent=needsSetup?'Check Stripe for outstanding requirements or review.':
+        'Stripe has enabled cards and payouts. POS payment processing remains off.';
+    }else{
+      info.textContent='';
+      show(['status']);
+      if(data.stage==='available'){
+        show(['authorize','create','status']);
+        status.textContent='Choose an existing business or create a new US account with Stripe.';
+      }else if(data.stage==='authorizing'){
+        show(['authorize','status']);
+        status.textContent='Finish authorization in Stripe. Starting again invalidates the previous link.';
+      }else if(data.stage==='unverified'){
+        show(['authorize','status']);
+        status.textContent='Could not verify '+data.account+'. Check status or reconnect the same account.';
+      }else{
+        status.textContent='Account creation needs review. Ask Strata to check the original request before continuing.';
+      }
+    }
+    section.querySelector('dl').hidden=!connected;
+  }
+  async function run(action){
+    if(working)return;
+    working=true;
+    buttons.forEach(b=>b.disabled=true);
+    let tab=null;
+    try{
+      if(action!=='status'){
+        tab=window.open('about:blank','_blank');
+        if(!tab)throw new Error('Allow a new tab to open Stripe.');
+        tab.opener=null;
+      }
+      status.textContent=tab?'Opening Stripe…':'Checking Stripe…';
+      const data=await api(action);
+      if(!tab)render(data);
+      else{
+        tab.location.replace(data.url);
+        show(['status']);
+        status.textContent='Complete setup in Stripe, then return here to verify the account.';
+        window.addEventListener('focus',()=>{
+          if(section.isConnected&&!panel.hidden)run('status');
+        },{once:true});
+      }
+    }catch(err){
+      if(tab)tab.close();
+      section.querySelector('dl').hidden=true;
+      show(['status']);
+      status.textContent=err.message||'Check the original connection before continuing.';
+    }finally{
+      working=false;
+      buttons.forEach(b=>b.disabled=false);
+    }
+  }
+  buttons.forEach(button=>button.onclick=()=>run(button.dataset.action));
+  await run('status');
 }
 
 async function bindStripeTestReaders(panel) {
@@ -7836,7 +7925,25 @@ async function renderSettings() {
       <label>Payment processor <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["clover", "Clover terminal"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Select Clover to route touch-register card sales to the assigned terminal. Other gateways use their configured checkout modes.</p><p role="status" data-provider-status></p>
       <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Choose an environment to manage its credentials and payment tools.</p><p role="status">Loading configuration…</p><div data-cardpointe-config></div></div>
-      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Sandbox only. Use fictional orders and Stripe test cards. Live payments are off.</p>
+      <div data-provider-panel="stripe" hidden><h3>Stripe</h3>
+      <section data-onboarding hidden>
+        <h4>Connect your Stripe account</h4>
+        <p data-stripe-purpose></p>
+        <p data-stripe-info></p>
+        <dl hidden class="stripe-connection-details">
+          <div><dt>Business details</dt><dd></dd></div>
+          <div><dt>Card payments</dt><dd></dd></div>
+          <div><dt>Payouts</dt><dd></dd></div>
+        </dl>
+        <div class="bar">
+          <button type="button" data-action="authorize" hidden>Connect existing Stripe account</button>
+          <button type="button" data-action="create" class="secondary" hidden>Create new Stripe account</button>
+          <button type="button" data-action="resume" hidden>Continue setup</button>
+          <button type="button" data-action="status" class="secondary" hidden>Check status</button>
+          <a href="https://dashboard.stripe.com/" target="_blank" rel="noopener noreferrer" hidden>Open Stripe Dashboard</a>
+        </div>
+      </section>
+      <p data-sandbox-note hidden>Sandbox only. Use fictional orders and Stripe test cards. Live payments are off.</p>
       <section data-stripe-connect hidden>
         <h4>Connect a test florist</h4>
         <p>The florist receives each test payment directly. Strata bills separately for software.</p>

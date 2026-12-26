@@ -24,6 +24,7 @@ app/cardpointe_test_accounts.py
 app/cardpointe_sandbox_cleanup.py
 app/cardpointe_settings.py
 app/stripe_connect.py
+app/stripe_onboarding.py
 app/stripe_gateway.py
 app/stripe_pos_test.py
 app/stripe_settings.py
@@ -33,6 +34,7 @@ app/stripe_terminal_config.py
 app/stripe_terminal_actions.py
 app/templates/stripe-sandbox.html
 app/static/stripe-sandbox.js
+app/static/stripe-return.js
 app/static/stripe-pos-sandbox.js
 app/cardpointe_terminal.py
 app/cardpointe_terminal_config.py

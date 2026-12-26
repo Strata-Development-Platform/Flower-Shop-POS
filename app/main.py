@@ -44,7 +44,7 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import clover_cloud, order_notifications, split_payments, payment_requests
     from . import cardpointe_register, cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
-    from . import stripe_settings, stripe_gateway, stripe_connect, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    from . import stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -102,7 +102,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     import cardpointe
-    import stripe_settings, stripe_gateway, stripe_connect, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    import stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
     import proposal_components
@@ -5041,6 +5041,51 @@ async def cardpointe_admin_guard(request):
         return JSONResponse({"error": "Payment gateway configuration is disabled in demo mode."}, 403)
 
 
+def stripe_onboarding_config(request):
+    return stripe_onboarding.configuration(SECRET_FILE.with_name('stripe-onboarding'),
+                                            str(request.base_url).rstrip('/'))
+
+
+@app.post('/api/settings/stripe/onboarding')
+async def stripe_shop_onboarding(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,1024)
+    if (not isinstance(body,dict) or body.get('action') not in ('authorize','create','resume','finish','status')
+            or (body['action']=='finish' and (set(body)!={'action','receipt'} or
+                not isinstance(body['receipt'],str) or not re.fullmatch('[A-Za-z0-9_-]{43}',body['receipt'])))
+            or (body['action']!='finish' and set(body)!={'action'})):
+        return JSONResponse({'error':'Invalid Stripe onboarding request.'},400)
+    try:
+        config=stripe_onboarding_config(request)
+        if not config:
+            return JSONResponse({'error':'Stripe onboarding has not been configured for this shop.'},403)
+        result=await run_in_threadpool(stripe_onboarding.send,config,body['action'],body.get('receipt'),
+                                       request.cookies.get(COOKIE),SECRET)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except (ValueError,OSError):
+        return JSONResponse({'error':'Unable to verify Stripe. Check the existing connection before continuing.'},
+                            409,headers={'Cache-Control':'no-store'})
+
+
+@app.get('/stripe-connect-return')
+async def stripe_shop_return(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    try:
+        if not stripe_onboarding_config(request):raise ValueError
+    except (ValueError,OSError):
+        return PlainTextResponse('Open Stripe settings in the registered shop.',403)
+    return HTMLResponse("""<!doctype html><html lang="en"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Stripe connection</title><link rel="stylesheet" href="/static/app.css">
+        <main><h1>Stripe connection</h1><p id="return-status" role="status">Checking your connection…</p>
+        <p>You can close this tab after verification.</p><a href="/pos">Open Flower Shop POS</a></main>
+        <script src="/static/stripe-return.js" defer></script></html>""",
+        headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+                 'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+
+
 def stripe_test_path():
     return SECRET_FILE.with_name('stripe-test-config')
 
@@ -5054,6 +5099,11 @@ async def stripe_test_settings_get(request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
     try:
+        registration=stripe_onboarding_config(request)
+        if registration:
+            return JSONResponse({'onboarding_mode':registration['mode'],'configured':False,
+                                 'live_enabled':False,'uat_enabled':False,'terminal_enabled':False},
+                                headers={'Cache-Control':'no-store'})
         data=stripe_settings.read(stripe_test_path())
         stripe_connect.check_origin(data,str(request.base_url).rstrip('/'))
     except (ValueError,OSError):
@@ -5078,6 +5128,8 @@ async def stripe_test_settings_save(request: Request):
         return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
     body=await json_object(request,4096)
     try:
+        if stripe_onboarding_config(request):
+            return JSONResponse({'error':'Use the shop Stripe connection.'},403)
         body=stripe_settings.validate(body)
         with stripe_settings.lock(stripe_test_path()):
             old=stripe_settings.read(stripe_test_path())

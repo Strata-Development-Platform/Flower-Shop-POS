@@ -74,3 +74,71 @@ test('Local florist setup hides keys and waits for a verified account',options,a
   assert.match(await page.locator('[data-connect-shop]').textContent(),/acct_Florist123/);
   assert.doesNotMatch(await page.locator("body").innerText(),/#transient/);
 });
+
+test('Managed Stripe settings show both account paths and refresh status without requesting keys',options,async t=>{
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const app=fs.readFileSync('app/static/app.js','utf8');
+  const panel=app.slice(app.indexOf('<div data-provider-panel="stripe"'),app.indexOf('<div data-provider-panel="clover"'));
+  const bind=app.slice(app.indexOf('async function bindStripeTestSettings('),app.indexOf('async function bindStripeTestReaders('));
+  await page.setContent(panel);
+  await page.addStyleTag({path:'app/static/app.css'});
+  await page.evaluate(()=>{
+    window.stage='available';
+    window.calls=[];
+    window.open=()=>({location:{replace(url){window.destination=url;}}});
+    window.jget=async()=>({onboarding_mode:'test'});
+    window.jpost=async(url,{action})=>{
+      window.calls.push(action);
+      if(action!=='status')return {url:'https://connect.stripe.com/oauth/authorize?state=example'};
+      return {stage:window.stage,account:window.stage==='connected'?'acct_Florist123':null,
+              submitted:true,cards:true,payouts:false,created:false};
+    };
+  });
+  await page.addScriptTag({content:bind});
+  await page.evaluate(()=>{
+    const panel=document.querySelector('[data-provider-panel="stripe"]');
+    panel.hidden=false;
+    return window.bindStripeTestSettings(panel);
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  assert.equal(await button('Create new Stripe account').isVisible(),true);
+  assert.equal(await page.locator('input:visible').count(),0);
+  await button('Connect existing Stripe account').click();
+  assert.deepEqual(await page.evaluate(()=>window.calls),['status','authorize']);
+  assert.equal(await button('Create new Stripe account').isVisible(),false);
+  await page.evaluate(()=>{window.stage='connected';window.dispatchEvent(new Event('focus'));});
+  await page.waitForSelector('[data-onboarding] dl:visible');
+  assert.deepEqual(await page.locator('[data-onboarding] dd').allTextContents(),['Submitted','Enabled','Unavailable']);
+  assert.equal(await page.getByRole('link',{name:'Open Stripe Dashboard'}).isVisible(),true);
+  assert.equal(await page.locator('input:visible').count(),0);
+  assert.equal(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+});
+
+test('Return page removes the receipt before completing a connection and handles cancellation',options,async t=>{
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('https://pos.test/**',route=>route.fulfill({contentType:'text/html',body:'<p id="return-status"></p>'}));
+  const receipt='a'.repeat(43);
+  for(const [suffix,expected] of [['#'+receipt,'finish'],['?cancelled=1',null],['?expired=1',null],['','status']]){
+    await page.goto('https://pos.test/stripe-connect-return'+suffix);
+    await page.evaluate(()=>{
+      window.sent=null;
+      window.fetch=async(url,opts)=>{
+        window.sent={url,body:JSON.parse(opts.body),at:location.href};
+        return {ok:true,json:async()=>({stage:'connected',account:'acct_Florist123',cards:false})};
+      };
+    });
+    await page.addScriptTag({path:'app/static/stripe-return.js'});
+    const result=await page.evaluate(()=>window.sent);
+    if(!expected){assert.equal(result,null);continue;}
+    assert.equal(result.at,'https://pos.test/stripe-connect-return');
+    assert.equal(result.url,'/api/settings/stripe/onboarding');
+    assert.deepEqual(result.body,expected==='finish'?{action:expected,receipt}:{action:expected});
+    assert.match(await page.locator('#return-status').innerText(),/acct_Florist123/);
+  }
+});

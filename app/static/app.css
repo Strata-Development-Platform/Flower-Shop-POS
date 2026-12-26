@@ -1034,3 +1034,8 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
   .payroll-summary .grid { font-size:9pt; }
   .payroll-summary .grid tr { break-inside:avoid; }
 }
+
+.stripe-connection-details { display:flex; gap:.75rem; flex-wrap:wrap; }
+.stripe-connection-details > div { flex:1 1 10rem; padding:.8rem; border:1px solid var(--line,#ccd4da); border-radius:.5rem; }
+.stripe-connection-details dt { font-size:.9rem; }
+.stripe-connection-details dd { margin:.25rem 0 0; font-weight:600; }
