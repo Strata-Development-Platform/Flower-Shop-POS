@@ -11,6 +11,7 @@ connect_service/provider.py
 connect_service/register.py
 connect_service/requirements.txt
 connect_service/service.py
+connect_service/sandbox.py
 app/account_documents.py
 app/address_shortcuts.py
 app/address_suggestions.py
@@ -30,6 +31,7 @@ app/cardpointe_sandbox_cleanup.py
 app/cardpointe_settings.py
 app/stripe_connect.py
 app/stripe_onboarding.py
+app/stripe_quotes.py
 app/stripe_gateway.py
 app/stripe_pos_test.py
 app/stripe_settings.py

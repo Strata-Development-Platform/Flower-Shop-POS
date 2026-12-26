@@ -99,7 +99,7 @@ Open **Administration → Settings**. The panels available depend on staff acces
 
 ## Payments and cleanup
 
-For [Stripe Connect](../connect_service/README.md#standard-install-and-upgrade), verify the approved origin, environment and original merchant ID after each upgrade. Recover the original installation identity before retrying any failed verification.
+For [Stripe Connect](../connect_service/README.md#standard-install-and-upgrade), verify the approved origin, environment and original merchant ID after each upgrade. Check the central origin inventory and recover the original installation identity before retrying any failed verification. Review any unresolved [sandbox checkout](../connect_service/README.md#sandbox-qualification) before disconnecting.
 
 1. Check provider, mode, merchant, location and register. Review the original attempt, refund or reversal and its ledger linkage. Keep the precise identifiers and amounts in the private case. Never include card data or credentials in an issue.
 2. For an interrupted operation use the appropriate inquiry or **Production payment review**. Check the original merchant and processor disposition. A timeout or missing local ticket does not establish a decline. Avoid another charge, refund, rejection or void until the original outcome is known.

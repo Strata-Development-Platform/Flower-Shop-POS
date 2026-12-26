@@ -6,7 +6,7 @@ For the complete procedure, use the [operations guide](operations.md), [backup a
 
 Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileged service account. The installer keeps application files and persistent data in separate directories. Use a private server volume with regular backups. Use HTTPS for operational deployments, and always use HTTPS for the mobile Delivery Log, terminal pairing, and public demo.
 
-The standard clean install bundles [Stripe Connect](../connect_service/README.md#standard-install-and-upgrade) and its Python dependencies. On a configured host, an approved shop can connect from **Shop Settings → Payment Processing → Stripe**. Retain the original session key and supervisor settings on upgrade. The installer leaves payment processing unchanged.
+The standard clean install bundles [Stripe Connect](../connect_service/README.md#standard-install-and-upgrade) and its Python dependencies. Approved shop owners can choose **Connect with Stripe** without configuring a host file under **Shop Settings → Payment Processing → Stripe**. Retain the original session key and supervisor settings on upgrade. The installer leaves payment processing unchanged.
 
 ## Choose a mode
 

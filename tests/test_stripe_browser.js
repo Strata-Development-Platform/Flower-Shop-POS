@@ -127,7 +127,7 @@ test('Managed Stripe settings show both account paths and refresh status without
   const button=name=>page.getByRole('button',{name,exact:true});
   assert.equal(await button('Create new Stripe account').isVisible(),true);
   assert.equal(await page.locator('input:visible').count(),0);
-  await button('Connect existing Stripe account').click();
+  await button('Connect with Stripe').click();
   assert.deepEqual(await page.evaluate(()=>window.calls),['status','authorize']);
   assert.equal(await button('Create new Stripe account').isVisible(),false);
   await page.evaluate(()=>{window.stage='connected';window.dispatchEvent(new Event('focus'));});
@@ -162,4 +162,58 @@ test('Return page removes the receipt before completing a connection and handles
     assert.deepEqual(result.body,expected==='finish'?{action:expected,receipt}:{action:expected});
     assert.match(await page.locator('#return-status').innerText(),/acct_Florist123/);
   }
+});
+
+test('Fresh Stripe discovery waits for the owner, then qualifies a single hosted checkout',options,async t=>{
+  const {chromium}=require('playwright');
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:375,height:812}});
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  await page.setContent(source.slice(source.indexOf('<div data-provider-panel="stripe"'),source.indexOf('<div data-provider-panel="clover"')));
+  await page.addStyleTag({path:'app/static/app.css'});
+  await page.addScriptTag({content:source.slice(source.indexOf('async function bindStripeTestSettings('),source.indexOf('async function bindStripeTestReaders('))});
+  await page.evaluate(()=>{
+    const panel=document.querySelector('[data-provider-panel="stripe"]');
+    panel.hidden=false;
+    window.calls=[];
+    window.open=()=>({location:{replace(url){window.destination=url;}}});
+    window.jget=async()=>({owner:true,discovery:true,onboarding_mode:'test'});
+    window.settings={stage:'connected',account:'acct_Example123',cards:true,submitted:true,payouts:true,
+                     sandbox:{channels:[],last:null}};
+    window.jpost=async(url,body)=>{
+      window.calls.push(body);
+      if(body.action==='authorize')return {url:'https://connect.stripe.com/oauth/authorize?state=test'};
+      if(body.action==='checkout')return {url:'https://checkout.stripe.com/c/pay/cs_test_abc'};
+      if(body.action==='channels')window.settings.sandbox.channels=body.channels;
+      return window.settings;
+    };
+    return window.bindStripeTestSettings(panel);
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  assert.equal(await page.locator('input:visible').count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  await button('Connect with Stripe').click();
+  assert.deepEqual(await page.evaluate(()=>window.calls),[{action:'authorize'}]);
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.getByLabel('Website payments').check();
+  await button('Save sandbox settings').click();
+  assert.deepEqual(await page.evaluate(()=>window.calls.at(-1)),{action:'channels',channels:['website']});
+  await button('Open $1 test checkout').click();
+  const checkout=await page.evaluate(()=>window.calls.at(-1));
+  assert.equal(checkout.channel,'website');
+  assert.match(checkout.reference,/^[a-f0-9]{32}$/);
+  assert.equal(await button('Open $1 test checkout').isVisible(),false);
+  await page.evaluate(()=>{
+    window.settings.sandbox.last={channel:'website',status:'open',reference:'a'.repeat(32),cents:100};
+    window.dispatchEvent(new Event('focus'));
+  });
+  await button('Resume test checkout').waitFor({state:'visible',timeout:3000});
+  assert.equal(await button('Disconnect account').isVisible(),false);
+  assert.equal(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+  await page.evaluate(()=>{window.settings.sandbox.last.status='paid';window.confirm=()=>false;});
+  await button('Refresh status').click();
+  await button('Disconnect account').click();
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).action),'status');
+  assert.match(await page.locator('[data-evidence]').innerText(),/Verified test payment/);
 });

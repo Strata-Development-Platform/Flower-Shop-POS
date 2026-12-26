@@ -46,6 +46,10 @@ class Provider:
         self.status(account)
         return account
 
+    def disconnect(self, account):
+        result = self.client.oauth.deauthorize({'stripe_user_id':self.merchant(account)}).to_dict()
+        require(result.get('stripe_user_id') == account)
+
     def create(self, reference):
         result = self.client.v2.core.accounts.create({
             'dashboard': 'full', 'identity': {'country': 'us'},

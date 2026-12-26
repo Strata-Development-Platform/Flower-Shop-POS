@@ -110,7 +110,7 @@ Forward the original host and correct scheme. Have the trusted proxy replace unt
 
 ## Upgrade and cutover
 
-For [managed Stripe onboarding](stripe-integration.md#managed-stripe-onboarding), carry forward the original shop session key, approved origin, optional private registration and host defaults. Confirm the same account and environment under Payment Processing after cutover. Leave the existing payment routing in place.
+For [managed Stripe onboarding](stripe-integration.md#managed-stripe-onboarding), carry forward the original shop session key, approved origin, `stripe-installation` if present, optional private registration and host overrides. Confirm the same account and environment under Payment Processing after cutover. Leave the existing payment routing in place.
 
 This sequence supports a fresh `strata-<sha>` installation with SQLite carried forward. Keep a change record with the current root, new root and previous supervisor configuration. If the site uses an external persistent database, check the effective path before every launch. Rehearse on a separate copy.
 

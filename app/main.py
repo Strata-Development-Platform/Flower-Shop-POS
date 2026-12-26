@@ -44,7 +44,7 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import clover_cloud, order_notifications, split_payments, payment_requests
     from . import cardpointe_register, cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
-    from . import stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    from . import stripe_quotes, stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -102,7 +102,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     import cardpointe
-    import stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
+    import stripe_quotes, stripe_settings, stripe_gateway, stripe_connect, stripe_onboarding, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
     import proposal_components
@@ -5041,6 +5041,31 @@ async def cardpointe_admin_guard(request):
         return JSONResponse({"error": "Payment gateway configuration is disabled in demo mode."}, 403)
 
 
+def stripe_install_path():
+    return SECRET_FILE.with_name('stripe-installation')
+
+
+def stripe_can_enroll(request):
+    if (DEMO_MODE or LIVE_DEMO or getattr(staff.CURRENT.get(), 'company_role', None) != 'owner'
+            or not stripe_onboarding.discovery_available(str(request.base_url).rstrip('/'))
+            or os.getenv('POS_STRIPE_UAT_SUBMIT') == '1' or os.getenv('POS_STRIPE_UAT_TERMINAL') == '1'
+            or any(os.path.lexists(path) for path in (stripe_install_path(), stripe_test_path(),
+                    stripe_test_readers_path(), SECRET_FILE.with_name('stripe-onboarding')))):
+        return False
+    with closing(get_db()) as db:
+        return not db.execute("SELECT 1 FROM meta WHERE k='sample' AND v='1'").fetchone()
+
+
+def stripe_enroll(request):
+    with stripe_settings.lock(stripe_test_path()):
+        if not stripe_can_enroll(request):
+            raise ValueError('Stripe setup unavailable.')
+        origin = str(request.base_url).rstrip('/')
+        stripe_onboarding.discover(origin)
+        stripe_onboarding.save_enrollment(stripe_install_path(), origin)
+        return stripe_onboarding_config(request)
+
+
 def stripe_onboarding_config(request, *, automatic_only=False):
     if DEMO_MODE or LIVE_DEMO:
         return None
@@ -5051,7 +5076,7 @@ def stripe_onboarding_config(request, *, automatic_only=False):
     if (os.path.lexists(stripe_test_path()) or os.path.lexists(stripe_test_readers_path())
             or os.getenv('POS_STRIPE_UAT_SUBMIT') == '1' or os.getenv('POS_STRIPE_UAT_TERMINAL') == '1'):
         return None
-    config = stripe_onboarding.managed_configuration(origin, SECRET)
+    config = stripe_onboarding.managed_configuration(origin, SECRET, stripe_install_path())
     if not config:
         return None
     with closing(get_db()) as db:
@@ -5074,25 +5099,88 @@ def stripe_installation(request: Request):
     return JSONResponse({}, 404, headers=headers)
 
 
+def stripe_record_tests(config):
+    return bool(config and config['mode']=='test' and os.getenv('POS_STRIPE_MANAGED_UAT')=='1'
+                and getattr(staff.CURRENT.get(),'company_role',None)=='owner')
+
+
+@app.post('/api/settings/stripe/qualification')
+async def stripe_qualification(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    origin = str(request.base_url).rstrip('/')
+    if request.url.scheme!='https' or request.headers.get('origin')!=origin:
+        return JSONResponse({'error':'Same-origin HTTPS required.'},403)
+    try:
+        config = stripe_onboarding_config(request)
+        if not stripe_record_tests(config):
+            return JSONResponse({'error':'Use an isolated managed sandbox.'},403)
+        data = await json_object(request,STANDARD_JSON_LIMIT)
+        if not isinstance(data,dict) or set(data)!={'channel','source'}:
+            raise ValueError
+        channel,source = data['channel'],data['source']
+        if channel=='pos':
+            if not isinstance(source,dict) or source.get('payment',{}).get('method')!='credit_card':
+                raise ValueError
+            stripe_test_attempts.validate_checkout(source)
+            preflight=await create_order_body(request,source,gateway_preflight=True)
+            if isinstance(preflight,Response):return preflight
+            key,context,amount = stripe_pos_test._preflight(preflight,str(staff.CURRENT.get().id))
+            quote = stripe_quotes.quote(SECRET,channel,[key,context],amount)
+        else:
+            def price():
+                with closing(get_db()) as db:
+                    return stripe_quotes.record(sys.modules[__name__],db,channel,source,staff.CURRENT.get().location)
+            quote = await run_in_threadpool(price)
+        result = await run_in_threadpool(stripe_onboarding.send,config,'checkout',None,
+                                         request.cookies.get(COOKIE),SECRET,quote)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except (ValueError,OSError,sqlite3.Error,LookupError,TypeError,AttributeError):
+        return JSONResponse({'error':'Check the test record, enabled channel and previous checkout in Stripe settings.'},
+                            409,headers={'Cache-Control':'no-store'})
+
+
 @app.post('/api/settings/stripe/onboarding')
 async def stripe_shop_onboarding(request: Request):
     if denied := await cardpointe_admin_guard(request):return denied
     if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
         return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
     body=await json_object(request,1024)
-    if (not isinstance(body,dict) or body.get('action') not in ('authorize','create','resume','finish','status')
-            or (body['action']=='finish' and (set(body)!={'action','receipt'} or
-                not isinstance(body['receipt'],str) or not re.fullmatch('[A-Za-z0-9_-]{43}',body['receipt'])))
-            or (body['action']!='finish' and set(body)!={'action'})):
+    action = body.get('action') if isinstance(body,dict) else None
+    if action not in stripe_onboarding.ACTIONS:
+        return JSONResponse({'error':'Invalid Stripe onboarding request.'},400)
+    extra = {'finish':{'receipt'},'disconnect':{'account'},'channels':{'channels'},
+             'checkout':{'channel','reference'}}.get(action,set())
+    if (set(body) != {'action'} | extra
+            or (action=='finish' and (not isinstance(body['receipt'],str)
+                or not re.fullmatch('[A-Za-z0-9_-]{43}',body['receipt'])))
+            or (action=='disconnect' and (not isinstance(body['account'],str)
+                or not re.fullmatch('acct_[A-Za-z0-9]{8,128}',body['account'])))
+            or (action=='channels' and (not isinstance(body['channels'],list)
+                or any(c not in stripe_onboarding.CHANNELS for c in body['channels'])))
+            or (action=='checkout' and (body['channel'] not in stripe_onboarding.CHANNELS
+                or not isinstance(body['reference'],str) or not re.fullmatch('[0-9a-f]{32}',body['reference'])))):
         return JSONResponse({'error':'Invalid Stripe onboarding request.'},400)
     try:
+        if body['action'] != 'status' and getattr(staff.CURRENT.get(), 'company_role', None) != 'owner':
+            return JSONResponse({'error':'Only the shop owner can change Stripe connections.'},403)
         config=stripe_onboarding_config(request)
+        if not config and body['action'] in ('authorize','create','status') and stripe_can_enroll(request):
+            try:
+                config = await run_in_threadpool(stripe_enroll, request)
+            except (OSError, ValueError):
+                return JSONResponse({'error':'Strata could not verify this shop address. Check the shop URL and try again. No Stripe request was made.'},
+                                    409,headers={'Cache-Control':'no-store'})
         if not config:
             return JSONResponse({'error':'Stripe onboarding has not been configured for this shop.'},403)
-        result=await run_in_threadpool(stripe_onboarding.send,config,body['action'],body.get('receipt'),
-                                       request.cookies.get(COOKIE),SECRET)
+        options = {k:body[k] for k in extra if k!='receipt'}
+        if action=='checkout':
+            # No customer records or browser-supplied amounts enter a hosted qualification payment.
+            options = {'channel':body['channel'], 'cents':100,
+                       'quote':hashlib.sha256(('fixture:'+body['reference']).encode()).hexdigest()}
+        result=await run_in_threadpool(stripe_onboarding.send,config,action,body.get('receipt'),
+                                       request.cookies.get(COOKIE),SECRET,options)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
-    except (ValueError,OSError):
+    except (ValueError,OSError,sqlite3.Error):
         return JSONResponse({'error':'Unable to verify Stripe. Check the existing connection before continuing.'},
                             409,headers={'Cache-Control':'no-store'})
 
@@ -5108,7 +5196,7 @@ async def stripe_shop_return(request: Request):
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>Stripe connection</title><link rel="stylesheet" href="/static/app.css">
         <main><h1>Stripe connection</h1><p id="return-status" role="status">Checking your connection…</p>
-        <p>You can close this tab after verification.</p><a href="/pos">Open Flower Shop POS</a></main>
+        <p>You can close this tab after verification.</p><a href="/pos#settings">Return to Shop Settings</a></main>
         <script src="/static/stripe-return.js" defer></script></html>""",
         headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
                  'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
@@ -5128,8 +5216,10 @@ async def stripe_test_settings_get(request: Request):
         return denied
     try:
         registration=stripe_onboarding_config(request)
-        if registration:
-            return JSONResponse({'onboarding_mode':registration['mode'],'configured':False,
+        if registration or stripe_can_enroll(request):
+            return JSONResponse({'onboarding_mode':registration['mode'] if registration else stripe_onboarding.DEFAULT_MODE,
+                                 'discovery':not registration,'owner':staff.CURRENT.get().company_role=='owner',
+                                 'managed_uat':stripe_record_tests(registration),'configured':False,
                                  'live_enabled':False,'uat_enabled':False,'terminal_enabled':False},
                                 headers={'Cache-Control':'no-store'})
         data=stripe_settings.read(stripe_test_path())
@@ -5160,6 +5250,8 @@ async def stripe_test_settings_save(request: Request):
             return JSONResponse({'error':'Use the shop Stripe connection.'},403)
         body=stripe_settings.validate(body)
         with stripe_settings.lock(stripe_test_path()):
+            if os.path.lexists(stripe_install_path()):
+                return JSONResponse({'error':'Use the shop Stripe connection.'},403)
             old=stripe_settings.read(stripe_test_path())
             with closing(get_db()) as db:stripe_settings.ensure_key_preserved(db,old,body)
             stripe_settings.save(stripe_test_path(),body)

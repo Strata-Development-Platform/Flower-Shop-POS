@@ -171,3 +171,36 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                 result=await main.stripe_uat_cancel(request,'a'*32)
             self.assertEqual(json.loads(result.body)['status'],'declined')
             self.assertEqual(cancel.call_args.args[-1],'5')
+
+
+class ManagedQuoteTest(unittest.TestCase):
+    def test_records_use_store_pricing_without_sending_record_identifiers(self):
+        from unittest.mock import Mock
+        from app import stripe_quotes
+        pos=Mock()
+        pos.SECRET=b'x'*32
+        pos.financials.OrderLedger.return_value.entries={12:{'kind':'Invoice','included':True,'house':False,'due':8550}}
+        pos.order_removal.pending.return_value=False
+        pos.payment_requests.proposal.return_value=({}, {}, 'unchanged')
+        pos.payment_requests.proposal_balance.return_value=(25000,True)
+        pos.payment_requests.account.return_value=([],6100)
+        pos.financials.cents.return_value=6700
+        db=Mock()
+        db.execute.return_value.fetchone.return_value=(json.dumps({'products':[
+            {'sku':'fictional-flower','slug':'rose','price_cents':6300}]}),)
+        with patch.object(stripe_quotes.storefront_orders,'checkout_location',return_value=1), \
+             patch.object(stripe_quotes.storefront_payments,'published_cart',return_value=[]) as cart, \
+             patch.object(stripe_quotes.storefront_payments,'price_checkout') as priced:
+            for channel,source,cents in [('invoice','12',8550),('proposal','12',25000),('house','12',6100),
+                                         ('website','fictional-flower',6700)]:
+                result=stripe_quotes.record(pos,db,channel,source,1)
+                self.assertEqual(set(result),{'channel','cents','quote'})
+                self.assertEqual(result['cents'],cents)
+                self.assertRegex(result['quote'],'^[a-f0-9]{64}$')
+                self.assertEqual(result,stripe_quotes.record(pos,db,channel,source,1))
+            self.assertEqual(cart.call_args.args[2]['items'][0]['unit_cents'],6300)
+            self.assertEqual(priced.call_args.args[2]['order_type'],'Website / Pickup')
+            pos.financials.OrderLedger.return_value.entries[12]['due']=0
+            for channel,source in [('invoice','12'),('website','unknown'),('proposal','00'),('house','-1')]:
+                with self.assertRaises(ValueError):
+                    stripe_quotes.record(pos,db,channel,source,1)

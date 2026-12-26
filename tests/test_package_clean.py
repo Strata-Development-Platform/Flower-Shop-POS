@@ -37,7 +37,7 @@ class CleanPackageTest(unittest.TestCase):
                 archive.extractall(unpacked)
                 self.assertEqual({name for name in archive.namelist() if name.startswith("connect_service/")},
                                  {"connect_service/" + name for name in
-                                  ("provider.py", "register.py", "service.py", "README.md", "requirements.txt")})
+                                  ("provider.py", "register.py", "service.py", "sandbox.py", "README.md", "requirements.txt")})
             self.assertIn(next(line for line in (unpacked / "connect_service/requirements.txt").read_text().splitlines()
                                if line.startswith("stripe==")), (unpacked / "requirements.txt").read_text().splitlines())
             bundled = Path("app/downloads") / FILENAME

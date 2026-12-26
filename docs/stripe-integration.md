@@ -2,21 +2,24 @@
 
 The current integration scope is website and POS credit-card checkout using secure online card entry. The reader work below is deferred and is not required for this release.
 
-Stripe checkout and live processing are not implemented or enabled. Do not use this foundation to collect payments.
+Live Stripe processing is disabled. Use fictional data and test cards only. The current rollout qualifies connected merchants in the Strata Development Platform sandbox.
 
 ## Managed Stripe onboarding
 
-A registered shop administrator uses **Shop Settings → Payment Processing → Stripe** on the exact registered HTTPS origin. The Stripe panel shows which environment is selected. Strata handles credentials. The shop signs in to Stripe in a separate tab.
+1. Sign in as the **shop owner** on the shop's approved HTTPS address. Open **Shop Settings → Payment processing → Stripe**. Check the environment label. Leave your current payment workflow in place.
+2. Choose **Connect with Stripe** to sign in to an existing business, or **Create new Stripe account** for a new US business. Complete any verification on Stripe. Use **Continue setup** if a new account needs more information.
+3. Return to the original POS session. **Refresh status** checks the florist account ID, business details, card capability and payout access. **Open Stripe Dashboard** links to Stripe. Verify the correct business there. **Disconnect account** requests revocation after confirmation and retains the same merchant identity for reconnection.
+4. With sandbox checkout configured and the test account ready, select the channels to qualify and choose **Save sandbox settings**. **Open $1 test checkout** creates a fictional direct charge on Stripe's hosted test page for the selected channel. The browser return alone never proves payment. Refresh status to check the result before trying another payment.
 
-- **Connect existing Stripe account** opens Stripe authorization. Confirm the correct florist business. Stripe can restrict accounts controlled by another platform. If authorization fails, resolve eligibility with Stripe before considering a new account.
-- **Create new Stripe account** requests one new US merchant with full Stripe Dashboard access. Use this only for a new business that needs an account. Finish verification on Stripe. **Continue setup** retrieves a new single-use link for that merchant.
-- **Check status** reads business submission, card access and payout access separately. Return to the original POS session after authorization. If Stripe requests more information or a review, follow the instructions in **Open Stripe Dashboard**. Verify the account ID when switching between Dashboard accounts.
+These switches apply only to test checkouts. Production routing, customer-facing website checkout, real invoice and proposal emails, account balances and refunds stay unchanged. No Stripe payments post to the POS ledger. The florist is the merchant and Strata bills for software separately.
 
-A connected account does not enable checkout or change payment routing. Processing, automated refunds and webhook reconciliation for these accounts are separate work. The intended funds flow is direct charges to the florist, with Strata software billing separate. Keep the current payment method in place until processing is qualified.
+### Managed test records
+
+On an isolated test installation with fictional records only, `POS_STRIPE_MANAGED_UAT=1` enables additional owner tests. Use **Test with Stripe Checkout** on Take Order for a server-priced card preflight. In the Stripe settings panel select an enabled channel and use a published pickup SKU, internal invoice order ID, proposal ID or house account customer ID to open a test checkout. The website test uses a single base-price pickup item. Account and proposal tests use the outstanding balance and existing eligibility rules. The POS sends a keyed reference, amount in cents and channel. Test links open locally and are never emailed. Keep this flag off on hosted customer shops.
 
 ### Operator checklist
 
-The standard clean installer and versioned upgrade include the Stripe SDK, the POS client, the return page and the central service launcher. Follow [standard install and upgrade](../connect_service/README.md#standard-install-and-upgrade) for the one-time platform setup, host defaults and approved origins. Keep platform secrets on the central service. Automatic enrollment uses the shop's existing session key. Preserve it through each cutover along with any existing `stripe-onboarding` file (0600), supervisor settings and test credentials. Never transfer these between shops.
+The standard clean installer and versioned upgrade include the Stripe SDK, the POS client, the return page and the central service launcher. Follow [standard install and upgrade](../connect_service/README.md#standard-install-and-upgrade) for the one-time platform setup, approved origin inventory and optional host overrides. Keep platform secrets on the central service. Automatic enrollment uses the shop's existing session key. Preserve it through each cutover along with `stripe-installation` and any private `stripe-onboarding` file (0600), supervisor settings and test credentials. Never transfer these between shops.
 
 If **Stripe Connect setup** asks for administrator help, verify the shop origin and shared service address. **Advanced sandbox settings** is for isolated standalone tests. Avoid entering platform credentials. Check pending test attempts before any transition. If verification fails, confirm HTTPS routing, the approved origin and original installation identity.
 
