@@ -1,5 +1,6 @@
 """Direct-charge qualification for connected test merchants. Never post shop ledgers."""
 import json
+import logging
 import re
 import secrets
 from urllib.parse import urlsplit
@@ -7,6 +8,8 @@ from urllib.parse import urlsplit
 import stripe
 
 from .provider import require
+
+log = logging.getLogger('strata.connect')
 
 CHANNELS = ('pos', 'website', 'invoice', 'proposal', 'house')
 LABELS = dict(zip(CHANNELS, ('POS order', 'Website order', 'Invoice', 'Proposal', 'House account')))
@@ -118,14 +121,20 @@ def webhook(registry, raw, signature):
     require(registry.test_checkout)
     event = stripe.Webhook.construct_event(raw,signature,registry.webhook_secret).to_dict()
     require(event['livemode'] is False)
+    log.info('webhook received id=%s type=%s', event.get('id'), event.get('type'))
     if event['type'] not in EVENTS:
+        log.info('webhook ignored id=%s (event type not subscribed)', event.get('id'))
         return
     session = event['data']['object']
     ref = (session.get('metadata') or {}).get('pos_attempt')
     if not ref:
+        log.info('webhook ignored id=%s (no pos_attempt reference)', event.get('id'))
         return
     with registry.transaction() as db:
         row = db.execute('SELECT * FROM sandbox_checkouts WHERE reference=?',(ref,)).fetchone()
     if row:
         require(event['account']==row['account'])
-        confirm(registry,row,session)
+        status = confirm(registry,row,session)
+        log.info('webhook processed reference=%s status=%s', ref, status)
+    else:
+        log.info('webhook ignored reference=%s (no reservation)', ref)
