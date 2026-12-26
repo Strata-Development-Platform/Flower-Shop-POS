@@ -89,7 +89,7 @@ class LocalShop(unittest.IsolatedAsyncioTestCase):
             data={**self.intent,'client_secret':'pi_Fictional123_secret_fake12345','status':'requires_payment_method'}
         elif path=='/v1/payment_intents/pi_Fictional123?expand%5B%5D=latest_charge':
             self.assertEqual(merchant,SHOP)
-            data={**self.intent,'status':'succeeded','amount_received':1250}
+            data={**self.intent,'status':'succeeded','amount_received':self.intent['amount']}
         else:
             self.fail('Unexpected Stripe request '+path)
         return io.BytesIO(json.dumps(data).encode())
@@ -112,7 +112,8 @@ class LocalShop(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.link,self.path.read_text())
         self.assertEqual(json.loads((await self.setup_action('status')).body),
                          {'account':SHOP,'cards':True,'submitted':True,'payouts':False})
-        self.main.json_object.return_value={'items':[]}
+        self.main.json_object.return_value={'items':[],'payment_method':'credit_card',
+                                            'payment':{'method':'credit_card','amount':'12.50'}}
         created=await self.main.stripe_order_uat_create(self.request)
         self.assertEqual(created.status_code,200)
         result=json.loads(created.body)
@@ -132,7 +133,8 @@ class LocalShop(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('secret_',str(row))
 
     async def test_account_and_readiness_fail_closed(self):
-        self.main.json_object.return_value={'items':[]}
+        self.main.json_object.return_value={'items':[],'payment_method':'credit_card',
+                                            'payment':{'method':'credit_card','amount':'12.50'}}
         self.assertEqual((await self.main.stripe_order_uat_create(self.request)).status_code,409)
         self.assertFalse(self.calls)
         stripe_settings.save(self.path,{**CONFIG,'connected_account':SHOP})

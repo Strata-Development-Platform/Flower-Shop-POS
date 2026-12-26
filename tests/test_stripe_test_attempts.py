@@ -22,8 +22,16 @@ class StripeAttemptTest(unittest.TestCase):
     def connect(self):
         return sqlite3.connect(self.path,timeout=10)
 
+    def test_only_the_pos_credit_card_tender_is_allowed_at_the_root(self):
+        stripe.validate_checkout({'payment_method':'credit_card','payment':{'method':'credit_card','amount':'12.50'}})
+        for invalid in ('pm_test12345678',{'id':'pm_test12345678'},None,'credit_card_offline'):
+            with self.assertRaises(ValueError):
+                stripe.validate_checkout({'payment_method':invalid})
+        with self.assertRaises(ValueError):
+            stripe.validate_checkout({'payment':{'payment_method':'credit_card'}})
+
     def test_checkout_rejects_nested_stripe_and_card_credentials(self):
-        for field in ('cvv','card_number','client_secret','payment_method_id'):
+        for field in ('cvv','card_number','client_secret','payment_method','payment_method_id'):
             with self.subTest(field=field),self.assertRaises(ValueError):
                 stripe.validate_checkout({'items':[{'details':{field:'sensitive'}}]})
 

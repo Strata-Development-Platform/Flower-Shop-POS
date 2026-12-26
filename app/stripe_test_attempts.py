@@ -20,6 +20,10 @@ def validate_checkout(body):
     def inspect(value):
         if isinstance(value,dict):
             for key,child in value.items():
+                # Take Order sends the POS tender code at the top level. Never accept
+                # a Stripe payment method object, token or nested credential here.
+                if value is body and key=='payment_method' and child=='credit_card':
+                    continue
                 if key.lower() in {'client_secret','payment_method','payment_method_id','stripe_token','stripe_payment_method'}:
                     raise ValueError('Stripe credentials are not allowed in the checkout.')
                 inspect(child)
